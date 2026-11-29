@@ -1,0 +1,36 @@
+name: Pigo bug report
+description: Report a reproducible problem with Pigo.
+body:
+  - type: markdown
+    attributes:
+      value: Review docs/SECURITY.md before reporting vulnerabilities or credential exposure. Review diagnostic files before attaching them.
+  - type: input
+    id: version
+    attributes:
+      label: Pigo version and commit
+      description: Copy the output of pigo --version.
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: Operating system and architecture
+    validations:
+      required: true
+  - type: input
+    id: model
+    attributes:
+      label: Provider and model
+      description: Use the provider/model-id form and omit the API key.
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Minimal reproduction
+      description: Include the command, expected result and observed result. Remove sensitive paths and text.
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Reviewed diagnostics
+      description: Include the error category or the optional redacted diagnostic report.

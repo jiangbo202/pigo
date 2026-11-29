@@ -1,0 +1,277 @@
+package extensions
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/jiangbo202/pigo/internal/model"
+	"github.com/jiangbo202/pigo/internal/resources"
+	"github.com/jiangbo202/pigo/internal/tools"
+)
+
+const Version = 1
+const maxFrame = 128 << 10
+
+type Manifest struct {
+	ID          string                `json:"id"`
+	Version     string                `json:"version"`
+	ProtocolMin int                   `json:"protocolMin"`
+	ProtocolMax int                   `json:"protocolMax"`
+	Entry       string                `json:"entry"`
+	Tools       []tools.ExtensionTool `json:"tools"`
+}
+
+type Extension struct {
+	Manifest
+	Item       resources.Item
+	Executable string
+}
+
+func Load(item resources.Item) (Extension, error) {
+	var m Manifest
+	data, err := item.Read()
+	if err != nil {
+		return Extension{}, err
+	}
+	if err := json.Unmarshal(data, &m); err != nil || m.ID != item.Name || m.Version == "" || len(m.Version) > 48 || len(m.Tools) == 0 || len(m.Tools) > 32 {
+		return Extension{}, errors.New("invalid extension manifest")
+	}
+	if m.ProtocolMin > Version || m.ProtocolMax < Version || m.ProtocolMin < 1 {
+		return Extension{}, errors.New("extension host protocol version is incompatible")
+	}
+	executable, err := item.Executable(m.Entry)
+	if err != nil {
+		return Extension{}, err
+	}
+	return Extension{Manifest: m, Item: item, Executable: executable}, nil
+}
+
+func (e Extension) Probe(ctx context.Context) error {
+	conn, err := e.start(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.close()
+	if err := conn.handshake(ctx, e.ID); err != nil {
+		return err
+	}
+	conn.shutdown()
+	return nil
+}
+
+func (e Extension) Register(r *tools.Registry) error {
+	items := make([]tools.ExtensionTool, 0, len(e.Tools))
+	for _, entry := range e.Tools {
+		local := entry.Name
+		entry.Name = e.ID + "__" + local
+		entry.Run = func(ctx context.Context, args json.RawMessage) model.Outcome { return e.call(ctx, local, args) }
+		items = append(items, entry)
+	}
+	if err := r.AddTools(items); err != nil {
+		return fmt.Errorf("extension %s: %w", e.ID, err)
+	}
+	return nil
+}
+
+type request struct {
+	ID     int    `json:"id,omitempty"`
+	Method string `json:"method"`
+	Params any    `json:"params,omitempty"`
+}
+
+type response struct {
+	ID     int             `json:"id"`
+	Result json.RawMessage `json:"result"`
+	Error  *struct {
+		Code string `json:"code"`
+	} `json:"error"`
+}
+
+type process struct {
+	cmd     *exec.Cmd
+	in      io.WriteCloser
+	out     io.ReadCloser
+	dir     string
+	lines   <-chan response
+	stopped chan struct{}
+}
+
+func (e Extension) start(ctx context.Context) (*process, error) {
+	if err := e.Item.VerifyCode(); err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	dir, err := os.MkdirTemp("", "pigo-extension-")
+	if err != nil {
+		return nil, err
+	}
+	cmd := exec.Command(e.Executable)
+	cmd.Dir = dir
+	cmd.Env = []string{"HOME=" + dir, "TMPDIR=" + dir, "PATH=/usr/bin:/bin", "LANG=C.UTF-8"}
+	cmd.Stderr = io.Discard
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		os.RemoveAll(dir)
+		return nil, err
+	}
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		in.Close()
+		os.RemoveAll(dir)
+		return nil, err
+	}
+	if err := cmd.Start(); err != nil {
+		in.Close()
+		out.Close()
+		os.RemoveAll(dir)
+		return nil, fmt.Errorf("could not start extension %s", e.ID)
+	}
+	lines := make(chan response, 1)
+	conn := &process{cmd: cmd, in: in, out: out, dir: dir, lines: lines, stopped: make(chan struct{})}
+	go func() {
+		defer close(lines)
+		scanner := bufio.NewScanner(out)
+		scanner.Buffer(make([]byte, 4096), maxFrame)
+		for scanner.Scan() {
+			var item response
+			if json.Unmarshal(scanner.Bytes(), &item) != nil || item.ID <= 0 {
+				return
+			}
+			select {
+			case lines <- item:
+			case <-conn.stopped:
+				return
+			}
+		}
+	}()
+	return conn, nil
+}
+
+func (p *process) send(ctx context.Context, req request) error {
+	done := make(chan error, 1)
+	go func() { done <- json.NewEncoder(p.in).Encode(req) }()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case err := <-done:
+		if err != nil {
+			return errors.New("extension input closed")
+		}
+		return nil
+	}
+}
+
+func (p *process) rpc(ctx context.Context, req request, dst any) error {
+	if err := p.send(ctx, req); err != nil {
+		return err
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case item, ok := <-p.lines:
+		if !ok {
+			return errors.New("extension exited or sent an invalid response")
+		}
+		if item.ID != req.ID || item.Error != nil || len(item.Result) == 0 || json.Unmarshal(item.Result, dst) != nil {
+			return errors.New("extension returned a mismatched or failed response")
+		}
+	}
+	return nil
+}
+
+func (p *process) handshake(ctx context.Context, id string) error {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	var result struct {
+		Version int    `json:"protocol_version"`
+		ID      string `json:"extension_id"`
+	}
+	if err := p.rpc(ctx, request{ID: 1, Method: "initialize", Params: map[string]int{"protocol_version": Version}}, &result); err != nil {
+		return err
+	}
+	if result.Version != Version || result.ID != id {
+		return errors.New("extension handshake ID or version mismatch")
+	}
+	return nil
+}
+
+func (p *process) close() {
+	close(p.stopped)
+	_ = p.in.Close()
+	_ = p.out.Close()
+	reaped := make(chan struct{})
+	go func() {
+		_ = p.cmd.Wait()
+		close(reaped)
+	}()
+	timer := time.NewTimer(100 * time.Millisecond)
+	defer timer.Stop()
+	select {
+	case <-reaped:
+		_ = syscall.Kill(-p.cmd.Process.Pid, syscall.SIGKILL)
+	case <-timer.C:
+		_ = syscall.Kill(-p.cmd.Process.Pid, syscall.SIGKILL)
+		<-reaped
+	}
+	_ = os.RemoveAll(p.dir)
+}
+
+func (p *process) shutdown() {
+	ctx, stop := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer stop()
+	_ = p.send(ctx, request{Method: "shutdown"})
+}
+
+func (e Extension) call(ctx context.Context, name string, args json.RawMessage) model.Outcome {
+	fail := func(err error) model.Outcome {
+		status := model.ToolFailed
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+			status = model.ToolInterrupted
+		}
+		return model.Outcome{Status: status, Output: "extension " + e.ID + ": " + err.Error()}
+	}
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	p, err := e.start(ctx)
+	if err != nil {
+		return fail(err)
+	}
+	defer p.close()
+	if err := p.handshake(ctx, e.ID); err != nil {
+		return fail(err)
+	}
+	var out model.Outcome
+	params := struct {
+		Name      string          `json:"name"`
+		Arguments json.RawMessage `json:"arguments"`
+	}{name, args}
+	if err := p.rpc(ctx, request{ID: 2, Method: "tool/call", Params: params}, &out); err != nil {
+		if ctx.Err() != nil {
+			notify, stop := context.WithTimeout(context.Background(), 100*time.Millisecond)
+			_ = p.send(notify, request{Method: "cancel", Params: map[string]int{"request_id": 2}})
+			stop()
+		}
+		return fail(err)
+	}
+	if out.Status != model.ToolOK && out.Status != model.ToolFailed {
+		return fail(errors.New("invalid tool result status"))
+	}
+	if len(out.Output) > 16<<10 {
+		out.Output = strings.ToValidUTF8(out.Output[:16<<10], "?")
+		out.Truncated = true
+	}
+	p.shutdown()
+	return out
+}

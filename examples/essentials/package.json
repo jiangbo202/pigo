@@ -1,0 +1,11 @@
+{
+  "id": "essentials",
+  "version": "1.0.0",
+  "files": {
+    "extensions/essentials/extension.json": "217ffbd079bd12018575f995f7292633b4c1e3cfa1d335bc3b792a8c55b5820e",
+    "extensions/essentials/inspect-text": "22d5edd328685b5a9963353a3191327e0572845a955ccc76181ec621fd106629",
+    "skills/test-failures/SKILL.md": "5d9d390a320814fc6ecc97b4f2a91149f9797e14dfd5663c376321bbb26defb4",
+    "templates/release-notes.md": "527d1cf771c2d7632027a7e3230cb4516d584b9dec052daee35fe5c18c9654d3",
+    "themes/dusk.json": "d8cf088d6754c38b0df93c78182824afb9e000669661cbbe1dc5432e828458e5"
+  }
+}

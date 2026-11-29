@@ -1,0 +1,9 @@
+{"version":1,"type":"run_started","seq":1,"session_id":"YUQDVAEJG5JMRZHAIWIOANB77G","run_id":"IYKPKMTPCWN22VTL4D3JVO5RT7"}
+{"version":1,"type":"turn_started","seq":2,"session_id":"YUQDVAEJG5JMRZHAIWIOANB77G","run_id":"IYKPKMTPCWN22VTL4D3JVO5RT7","turn_id":"IYKPKMTPCWN22VTL4D3JVO5RT7/1"}
+{"version":1,"type":"turn_finished","seq":3,"session_id":"YUQDVAEJG5JMRZHAIWIOANB77G","run_id":"IYKPKMTPCWN22VTL4D3JVO5RT7","turn_id":"IYKPKMTPCWN22VTL4D3JVO5RT7/1","usage":{"input_tokens":20,"output_tokens":5,"total_tokens":25},"tool_names":["read"]}
+{"version":1,"type":"tool_started","seq":4,"session_id":"YUQDVAEJG5JMRZHAIWIOANB77G","run_id":"IYKPKMTPCWN22VTL4D3JVO5RT7","turn_id":"IYKPKMTPCWN22VTL4D3JVO5RT7/1","tool_call_id":"fixture-tool"}
+{"version":1,"type":"tool_finished","seq":5,"session_id":"YUQDVAEJG5JMRZHAIWIOANB77G","run_id":"IYKPKMTPCWN22VTL4D3JVO5RT7","turn_id":"IYKPKMTPCWN22VTL4D3JVO5RT7/1","tool_call_id":"fixture-tool","tool":{"name":"read","status":"ok","output":"beta fixture contents\n"}}
+{"version":1,"type":"turn_started","seq":6,"session_id":"YUQDVAEJG5JMRZHAIWIOANB77G","run_id":"IYKPKMTPCWN22VTL4D3JVO5RT7","turn_id":"IYKPKMTPCWN22VTL4D3JVO5RT7/2"}
+{"version":1,"type":"text_delta","seq":7,"session_id":"YUQDVAEJG5JMRZHAIWIOANB77G","run_id":"IYKPKMTPCWN22VTL4D3JVO5RT7","turn_id":"IYKPKMTPCWN22VTL4D3JVO5RT7/2","text":"BETA_READ_OK"}
+{"version":1,"type":"turn_finished","seq":8,"session_id":"YUQDVAEJG5JMRZHAIWIOANB77G","run_id":"IYKPKMTPCWN22VTL4D3JVO5RT7","turn_id":"IYKPKMTPCWN22VTL4D3JVO5RT7/2","text":"BETA_READ_OK","usage":{"input_tokens":20,"output_tokens":5,"total_tokens":25}}
+{"version":1,"type":"run_finished","seq":9,"session_id":"YUQDVAEJG5JMRZHAIWIOANB77G","run_id":"IYKPKMTPCWN22VTL4D3JVO5RT7","status":"succeeded","elapsed_ms":1}

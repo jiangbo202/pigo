@@ -1,0 +1,70 @@
+name: Beta candidate
+
+on:
+  push:
+    tags: ['v*-beta.*']
+  workflow_dispatch:
+    inputs:
+      live_smoke:
+        description: Use the approved DeepSeek credential in the beta-smoke environment
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go run ./internal/release --out "$RUNNER_TEMP/pigo-candidate"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pigo-beta-candidate
+          path: ${{ runner.temp }}/pigo-candidate/
+          if-no-files-found: error
+
+  installed:
+    needs: build
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: pigo-beta-candidate
+          path: ${{ runner.temp }}/pigo-candidate/
+      - run: python3 scripts/verify_candidate.py "$RUNNER_TEMP/pigo-candidate"
+
+  real-provider:
+    needs: installed
+    if: github.event_name == 'workflow_dispatch' && inputs.live_smoke
+    runs-on: ubuntu-24.04
+    environment: beta-smoke
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: pigo-beta-candidate
+          path: ${{ runner.temp }}/pigo-candidate/
+      - run: python3 scripts/verify_candidate.py "$RUNNER_TEMP/pigo-candidate" --live
+        env:
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}

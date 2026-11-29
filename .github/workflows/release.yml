@@ -1,0 +1,93 @@
+name: Stable release verification
+
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+-rc.[0-9]+', 'v[0-9]+.[0-9]+.[0-9]+']
+  workflow_dispatch:
+    inputs:
+      live_smoke:
+        description: Run the approved real-model gate
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: |
+          test "$GITHUB_REF_TYPE" = tag
+          go vet ./...
+          go test -race ./...
+          go run ./internal/release --version "$GITHUB_REF_NAME" --out "$RUNNER_TEMP/pigo-release"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pigo-release
+          path: ${{ runner.temp }}/pigo-release/
+          if-no-files-found: error
+
+  native-install:
+    needs: build
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: pigo-release
+          path: ${{ runner.temp }}/pigo-release/
+      - run: |
+          args=(--require-tag)
+          case "$GITHUB_REF_NAME" in *-rc.*) ;; *) args+=(--require-license) ;; esac
+          python3 scripts/verify_candidate.py "$RUNNER_TEMP/pigo-release" "${args[@]}"
+
+  quality:
+    needs: native-install
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/download-artifact@v4
+        with:
+          name: pigo-release
+          path: ${{ runner.temp }}/pigo-release/
+      - run: python3 scripts/evaluate.py "$RUNNER_TEMP/pigo-release" --repeat 2
+
+  real-provider:
+    needs: quality
+    if: github.event_name == 'workflow_dispatch' && inputs.live_smoke
+    environment: release-smoke
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: pigo-release
+          path: ${{ runner.temp }}/pigo-release/
+      - run: python3 scripts/verify_candidate.py "$RUNNER_TEMP/pigo-release" --require-tag --live
+        env:
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}

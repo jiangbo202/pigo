@@ -1,0 +1,247 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/jiangbo202/pigo/internal/agent"
+	"github.com/jiangbo202/pigo/internal/model"
+	"github.com/jiangbo202/pigo/internal/session"
+)
+
+type modeClient func(context.Context, model.Request, func(string) error) (model.Result, error)
+
+func (f modeClient) Stream(ctx context.Context, _ string, req model.Request, text func(string) error) (model.Result, error) {
+	return f(ctx, req, text)
+}
+
+func stage4App(t *testing.T, client modeClient, input string, out, diag *bytes.Buffer) App {
+	t.Helper()
+	registry, err := model.NewRegistry(model.Provider{
+		ID: "fake", Credential: "FAKE_KEY", Protocol: "test", Client: client,
+		Models: []model.Metadata{{ID: "model", ContextTokens: 8192, MaxOutputTokens: 500, SupportsTools: true}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return App{Input: strings.NewReader(input), Output: out, Diagnostics: diag, DefaultModel: "fake/model", Models: registry,
+		Env: func(k string) string {
+			if k == "FAKE_KEY" {
+				return "private-fake-key"
+			}
+			return ""
+		},
+	}
+}
+
+func textReply(text string, onText func(string) error) (model.Result, error) {
+	return model.Result{Stop: model.StopCompleted, Message: model.Message{Role: model.Assistant, Blocks: []model.Block{{Value: text}}}}, onText(text)
+}
+
+func TestModeParity(t *testing.T) {
+	for _, mode := range []string{"print", "json", "interactive"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Chdir(t.TempDir())
+			if err := os.WriteFile("target", []byte("before"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			var calls int
+			client := modeClient(func(_ context.Context, req model.Request, onText func(string) error) (model.Result, error) {
+				calls++
+				if calls == 1 {
+					call := model.ToolCall{ID: "tool_one", Name: "edit", Arguments: json.RawMessage(`{"path":"target","old_text":"before","new_text":"after"}`)}
+					return model.Result{Stop: model.StopTools, Message: model.Message{Role: model.Assistant, Blocks: []model.Block{{Call: &call}}}}, nil
+				}
+				last := req.Messages[len(req.Messages)-1]
+				if last.Outcome == nil || last.Outcome.Status != model.ToolOK {
+					t.Fatalf("unexpected tool outcome: %+v", last.Outcome)
+				}
+				return textReply("done", onText)
+			})
+			var out, diag bytes.Buffer
+			app := stage4App(t, client, "fix it\n/exit\n", &out, &diag)
+			args := []string{"--agent-dir", t.TempDir(), "--no-session", "--mode", mode, "--allow-write"}
+			if mode != "interactive" {
+				args = append(args, "-p", "fix it")
+			}
+			if code := app.Run(t.Context(), args); code != exitOK {
+				t.Fatalf("exit=%d, stderr=%q", code, diag.String())
+			}
+			content, err := os.ReadFile("target")
+			if err != nil || string(content) != "after" || calls != 2 {
+				t.Fatalf("file=%q, calls=%d, error=%v", content, calls, err)
+			}
+			if mode == "json" {
+				events := parseEvents(t, out.String())
+				var gotTool bool
+				for _, event := range events {
+					if event.Tool != nil && event.Tool.Name == "edit" && event.Tool.Status == model.ToolOK {
+						gotTool = true
+					}
+				}
+				if !gotTool || events[len(events)-1].Status != agent.Succeeded {
+					t.Fatalf("events: %+v", events)
+				}
+			} else if out.String() != "done\n" {
+				t.Fatalf("stdout=%q", out.String())
+			}
+		})
+	}
+}
+
+func TestDirectShellPrivacyAndContext(t *testing.T) {
+	for _, ephemeral := range []bool{false, true} {
+		t.Run(map[bool]string{true: "ephemeral", false: "persisted"}[ephemeral], func(t *testing.T) {
+			t.Chdir(t.TempDir())
+			dir := filepath.Join(t.TempDir(), "agent")
+			if err := os.WriteFile("fixture.txt", []byte("fixture"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			var calls int
+			client := modeClient(func(_ context.Context, req model.Request, onText func(string) error) (model.Result, error) {
+				calls++
+				data := contextText(req)
+				if !strings.Contains(data, "User-run shell command") || !strings.Contains(data, "fixture.txt") ||
+					!strings.Contains(data, "exit 7") || strings.Contains(data, "PRIVATE_ONLY") {
+					t.Fatalf("incorrect shell history: %s", data)
+				}
+				return textReply("context OK", onText)
+			})
+			var out, diag bytes.Buffer
+			input := "!\n!ls -l\n!!printf PRIVATE_ONLY\n!exit 7\n!printf '%020000d' 1\nfollow up\n/exit\n"
+			app := stage4App(t, client, input, &out, &diag)
+			args := []string{"--mode", "interactive", "--agent-dir", dir}
+			if ephemeral {
+				args = append(args, "--no-session")
+			}
+			if code := app.Run(t.Context(), args); code != 0 {
+				t.Fatalf("exit=%d, stderr=%q", code, diag.String())
+			}
+			for _, text := range []string{"fixture.txt", "PRIVATE_ONLY", "context OK"} {
+				if !strings.Contains(out.String(), text) {
+					t.Errorf("stdout missing %q", text)
+				}
+			}
+			if calls != 1 || strings.Contains(diag.String(), "PRIVATE_ONLY") || !strings.Contains(diag.String(), "shell output truncated") ||
+				!strings.Contains(diag.String(), "shell exit 7") || !strings.Contains(diag.String(), "enter a shell command") {
+				t.Fatalf("calls=%d, stderr=%q", calls, diag.String())
+			}
+			store := session.Store{Dir: filepath.Join(dir, "sessions")}
+			items, _, err := store.List("")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if ephemeral {
+				if len(items) != 0 {
+					t.Fatal("private session created a file")
+				}
+				return
+			}
+			if len(items) != 1 {
+				t.Fatalf("sessions: %v", items)
+			}
+			journal, err := store.Open(items[0].Header.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer journal.Close()
+			var file bytes.Buffer
+			err = journal.Export(&file)
+			if err != nil || strings.Contains(file.String(), "PRIVATE_ONLY") || !strings.Contains(file.String(), "direct_shell") ||
+				!strings.Contains(file.String(), "ls -l") {
+				t.Fatalf("incorrect persisted shell records: %v", err)
+			}
+		})
+	}
+}
+
+func TestJSONFailureAndCancel(t *testing.T) {
+	for _, cancel := range []bool{false, true} {
+		t.Run(map[bool]string{true: "cancel", false: "failure"}[cancel], func(t *testing.T) {
+			ctx, stop := context.WithCancel(t.Context())
+			defer stop()
+			client := modeClient(func(ctx context.Context, _ model.Request, _ func(string) error) (model.Result, error) {
+				if cancel {
+					stop()
+					return model.Result{}, ctx.Err()
+				}
+				return model.Result{}, model.ErrRemote
+			})
+			var out, diag bytes.Buffer
+			app := stage4App(t, client, "", &out, &diag)
+			code := app.Run(ctx, []string{"--agent-dir", t.TempDir(), "--mode", "json", "--no-session", "--log-level", "debug", "-p", "test"})
+			want, status, category := exitRun, agent.Failed, "provider"
+			if cancel {
+				want, status, category = exitCanceled, agent.Canceled, "canceled"
+			}
+			events := parseEvents(t, out.String())
+			end := events[len(events)-1]
+			if code != want || end.Status != status || end.Category != category || !strings.Contains(diag.String(), "run_id="+end.RunID) ||
+				strings.Contains(diag.String(), "private-fake-key") {
+				t.Fatalf("exit=%d end=%+v stderr=%q", code, end, diag.String())
+			}
+		})
+	}
+}
+
+func parseEvents(t *testing.T, text string) []jsonEvent {
+	t.Helper()
+	var events []jsonEvent
+	for i, line := range strings.Split(strings.TrimSpace(text), "\n") {
+		var event jsonEvent
+		if err := json.Unmarshal([]byte(line), &event); err != nil {
+			t.Fatal(err)
+		}
+		if event.Version != 1 || event.Seq != i+1 || event.RunID == "" || event.SessionID == "" ||
+			(i != 0 && event.RunID != events[0].RunID) {
+			t.Fatalf("event %d: %+v", i, event)
+		}
+		events = append(events, event)
+	}
+	if events[0].Type != agent.RunStarted || events[len(events)-1].Type != agent.RunFinished {
+		t.Fatalf("bad event boundaries: %+v", events)
+	}
+	for _, event := range events[:len(events)-1] {
+		if event.Type == agent.RunFinished {
+			t.Fatal("multiple run terminal events")
+		}
+	}
+	return events
+}
+
+func TestTerminalEditorPasteAndCancel(t *testing.T) {
+	var e editor
+	var event inputEvent
+	for _, b := range []byte("错\x7f" + pasteStart + "你好\n世界" + pasteEnd + "\r") {
+		_, event = e.feed(b)
+	}
+	if event.line != "你好\n世界" {
+		t.Fatalf("paste = %q", event.line)
+	}
+	for _, b := range []byte("discard\x03") {
+		_, event = e.feed(b)
+	}
+	if !event.cancel || len(e.text) != 0 {
+		t.Fatal("Ctrl-C did not clear the editor")
+	}
+	_, event = e.feed(4)
+	if !event.end {
+		t.Fatal("Ctrl-D did not terminate an empty line")
+	}
+}
+
+func TestJSONRejectsStreamAndMissingPrompt(t *testing.T) {
+	var out, diag bytes.Buffer
+	app := stage4App(t, func(context.Context, model.Request, func(string) error) (model.Result, error) {
+		return model.Result{}, errors.New("must not be called")
+	}, "", &out, &diag)
+	if code := app.Run(t.Context(), []string{"--mode", "json", "--stream", "-p", "prompt"}); code != exitUsage || out.Len() != 0 {
+		t.Fatalf("mode validation exit=%d output=%q", code, out.String())
+	}
+}

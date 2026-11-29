@@ -1,0 +1,398 @@
+package session
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jiangbo202/pigo/internal/agent"
+	"github.com/jiangbo202/pigo/internal/model"
+	"github.com/jiangbo202/pigo/internal/tools"
+)
+
+type fakeClient func(context.Context, model.Request) (model.Result, error)
+
+func (f fakeClient) Stream(ctx context.Context, _ string, req model.Request, _ func(string) error) (model.Result, error) {
+	return f(ctx, req)
+}
+
+func assistant(text string) model.Result {
+	return model.Result{Stop: model.StopCompleted, Message: model.Message{Role: model.Assistant, Blocks: []model.Block{{Value: text}}}}
+}
+
+func complete(t *testing.T, j *Journal, prompt, answer string) string {
+	t.Helper()
+	s := Service{Journal: j}
+	must(t, s.Begin(prompt, j.Header.Workspace))
+	m := assistant(answer).Message
+	must(t, s.Observe(t.Context(), agent.Event{Type: agent.TurnFinished, Message: &m}))
+	must(t, s.Observe(t.Context(), agent.Event{Type: agent.RunFinished, Status: agent.Succeeded}))
+	return j.head
+}
+
+func must(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestJournalPersistenceBranchAndIndex(t *testing.T) {
+	root, dir := t.TempDir(), filepath.Join(t.TempDir(), "sessions")
+	j, err := Create(dir, root)
+	must(t, err)
+	id := j.Header.ID
+	must(t, j.RecordModel("first/model"))
+	base := complete(t, j, "initial", "base response")
+	left := complete(t, j, "left question", "left answer")
+	must(t, j.Branch(base))
+	must(t, j.RecordModel("second/model"))
+	right := complete(t, j, "right question", "right answer")
+
+	if _, err := Open(dir, id); err == nil || !strings.Contains(err.Error(), "in use") {
+		t.Fatalf("concurrent open = %v", err)
+	}
+	if err := Delete(dir, id); err == nil {
+		t.Fatal("deleted an open session")
+	}
+	must(t, j.Close())
+	j, err = Open(dir, id)
+	must(t, err)
+	if history := transcript(j.Messages()); !strings.Contains(history, "right answer") || strings.Contains(history, "left answer") {
+		t.Fatalf("wrong reopened branch: %s", history)
+	}
+	if j.head != right || j.PreferredModel() != "second/model" {
+		t.Fatal("did not restore branch or model")
+	}
+	must(t, j.Branch(left))
+	if history := transcript(j.Messages()); !strings.Contains(history, "left answer") || strings.Contains(history, "right answer") {
+		t.Fatalf("wrong selected branch: %s", history)
+	}
+	if j.PreferredModel() != "first/model" {
+		t.Fatal("model did not follow the selected branch")
+	}
+	if err := j.Branch(j.entries[0].ID); err == nil {
+		t.Fatal("allowed branching at a non-checkpoint record")
+	}
+	var data bytes.Buffer
+	must(t, j.Export(&data))
+	for _, marker := range []string{"left answer", "right answer", "schema_version"} {
+		if !strings.Contains(data.String(), marker) {
+			t.Errorf("export missing %q", marker)
+		}
+	}
+	must(t, j.Close())
+	items, warnings, err := List(dir)
+	must(t, err)
+	if len(items) != 1 || len(warnings) != 0 || items[0].Header.ID != id {
+		t.Fatalf("index: %+v, warnings %v", items, warnings)
+	}
+	info, err := os.Stat(filepath.Join(dir, id+".jsonl"))
+	must(t, err)
+	if info.Mode().Perm() != 0600 {
+		t.Fatalf("mode = %v", info.Mode().Perm())
+	}
+	must(t, Delete(dir, id))
+	items, _, err = List(dir)
+	must(t, err)
+	if len(items) != 0 {
+		t.Fatal("deleted session is still indexed")
+	}
+}
+
+func TestJournalRepairAndRejectDamage(t *testing.T) {
+	for _, name := range []string{"tail", "future", "older", "middle", "wrong parent", "duplicate ID"} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			j, err := Create(dir, t.TempDir())
+			must(t, err)
+			complete(t, j, "question", "answer")
+			record := j.entries[0]
+			id := j.Header.ID
+			must(t, j.Close())
+			path := filepath.Join(dir, id+".jsonl")
+			content, err := os.ReadFile(path)
+			must(t, err)
+			var damaged []byte
+			switch name {
+			case "tail":
+				damaged = append(bytes.Clone(content), []byte(`{"half":`)...)
+			case "future":
+				damaged = bytes.Replace(content, []byte(`"schema_version":1`), []byte(`"schema_version":9`), 1)
+			case "older":
+				damaged = bytes.Replace(content, []byte(`"schema_version":1`), []byte(`"schema_version":0`), 1)
+			case "middle":
+				first, rest, _ := bytes.Cut(content, []byte("\n"))
+				damaged = append(append(bytes.Clone(first), []byte("\ninvalid\n")...), rest...)
+			case "wrong parent", "duplicate ID":
+				if name == "duplicate ID" {
+					record.Parent = j.head
+				}
+				wire, err := json.Marshal(record)
+				must(t, err)
+				damaged = append(append(bytes.Clone(content), wire...), '\n')
+			}
+			must(t, os.WriteFile(path, damaged, 0600))
+			reopened, openErr := Open(dir, id)
+			after, err := os.ReadFile(path)
+			must(t, err)
+			if name != "tail" {
+				if openErr == nil || !bytes.Equal(damaged, after) {
+					t.Fatalf("damage was accepted or changed: %v", openErr)
+				}
+				return
+			}
+			must(t, openErr)
+			defer reopened.Close()
+			backups, err := filepath.Glob(path + ".recovery-*.bak")
+			must(t, err)
+			if len(backups) != 1 || len(reopened.Notices) != 1 || !bytes.Equal(content, after) {
+				t.Fatal("did not preserve and repair the tail")
+			}
+			backedUp, err := os.ReadFile(backups[0])
+			must(t, err)
+			if !bytes.Equal(backedUp, damaged) {
+				t.Fatal("backup differs from original damaged bytes")
+			}
+		})
+	}
+}
+
+func writeCalls(names ...string) model.Result {
+	msg := model.Message{Role: model.Assistant}
+	for _, name := range names {
+		args, _ := json.Marshal(map[string]string{"path": name, "content": name})
+		msg.Blocks = append(msg.Blocks, model.Block{Call: &model.ToolCall{ID: name, Name: "write", Arguments: args}})
+	}
+	return model.Result{Stop: model.StopTools, Message: msg}
+}
+
+func runWrites(ctx context.Context, j *Journal, observe agent.Observer, names ...string) error {
+	registry, err := tools.Open(j.Header.Workspace, tools.Policy{Write: true})
+	if err != nil {
+		return err
+	}
+	defer registry.Close()
+	client := fakeClient(func(_ context.Context, req model.Request) (model.Result, error) {
+		if len(req.Messages) == 0 {
+			return writeCalls(names...), nil
+		}
+		return assistant("done"), nil
+	})
+	runner := agent.Runner{
+		Model: client, Tools: registry, Observe: observe,
+		Limits: agent.Limits{Turns: 4, Calls: 8, OutputBytes: 8192, Duration: 10 * time.Second},
+	}
+	_, err = runner.Run(ctx, j.Header.ID, model.Request{Tools: registry.Definitions()})
+	return err
+}
+
+func TestCrashProcess(t *testing.T) {
+	id := os.Getenv("PIGO_CRASH_TEST_SESSION")
+	if id == "" {
+		return
+	}
+	j, err := Open(os.Getenv("PIGO_CRASH_TEST_DIR"), id)
+	must(t, err)
+	s := Service{Journal: j}
+	must(t, s.Begin("create three files", j.Header.Workspace))
+	must(t, runWrites(t.Context(), j, func(ctx context.Context, e agent.Event) error {
+		if e.Type == agent.ToolFinished && e.ToolCallID == "two" {
+			os.Exit(73)
+		}
+		return s.Observe(ctx, e)
+	}, "one", "two", "three"))
+	t.Fatal("crash point was not reached")
+}
+
+func TestRecoveryNeverReplaysTools(t *testing.T) {
+	dir, root := t.TempDir(), t.TempDir()
+	j, err := Create(dir, root)
+	must(t, err)
+	id := j.Header.ID
+	must(t, j.Close())
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestCrashProcess$")
+	cmd.Env = append(os.Environ(), "PIGO_CRASH_TEST_SESSION="+id, "PIGO_CRASH_TEST_DIR="+dir)
+	output, err := cmd.CombinedOutput()
+	var exited *exec.ExitError
+	if !errors.As(err, &exited) || exited.ExitCode() != 73 {
+		t.Fatalf("crash child: %v, %s", err, output)
+	}
+	// External changes after the interruption would be overwritten by a replay.
+	must(t, os.WriteFile(filepath.Join(root, "two"), []byte("external change"), 0600))
+	j, err = Open(dir, id)
+	must(t, err)
+	warnings, err := j.Recover()
+	must(t, err)
+	if len(warnings) != 2 || !strings.Contains(warnings[0], "outcome is unknown") || !strings.Contains(warnings[1], "before the tool started") {
+		t.Fatalf("recovery warnings = %v", warnings)
+	}
+	history := j.Messages()
+	if len(history) != 5 {
+		t.Fatalf("recovered history length = %d", len(history))
+	}
+	for i, name := range []string{"one", "two", "three"} {
+		got := history[2+i]
+		want := model.ToolInterrupted
+		if i == 0 {
+			want = model.ToolOK
+		}
+		if got.Outcome == nil || got.Outcome.ID != name || got.Outcome.Status != want {
+			t.Fatalf("unexpected recovery outcome: %+v", got.Outcome)
+		}
+	}
+	one, err := os.ReadFile(filepath.Join(root, "one"))
+	must(t, err)
+	two, err := os.ReadFile(filepath.Join(root, "two"))
+	must(t, err)
+	_, err = os.Stat(filepath.Join(root, "three"))
+	if !errors.Is(err, os.ErrNotExist) || string(one) != "one" || string(two) != "external change" {
+		t.Fatal("recovery changed the workspace")
+	}
+	must(t, j.Close())
+	j, err = Open(dir, id)
+	must(t, err)
+	defer j.Close()
+	if again, err := j.Recover(); err != nil || len(again) != 0 {
+		t.Fatalf("recovery was not idempotent: %v, %v", again, err)
+	}
+	complete(t, j, "followup", "resumed")
+}
+
+type failingWriter struct {
+	durableWriter
+	kind Kind
+}
+
+func (w failingWriter) Write(data []byte) (int, error) {
+	if bytes.Contains(data, []byte(fmt.Sprintf(`"type":"%s"`, w.kind))) {
+		return 0, errors.New("simulated disk write failure")
+	}
+	return w.durableWriter.Write(data)
+}
+
+func TestWriteFailuresGuardSideEffects(t *testing.T) {
+	for _, kind := range []Kind{Intent, ToolResult} {
+		t.Run(string(kind), func(t *testing.T) {
+			dir, root := t.TempDir(), t.TempDir()
+			j, err := Create(dir, root)
+			must(t, err)
+			j.writer = failingWriter{j.writer, kind}
+			s := Service{Journal: j}
+			must(t, s.Begin("create file", root))
+			err = runWrites(t.Context(), j, s.Observe, "target")
+			want := "tool was not started"
+			if kind == ToolResult {
+				want = "tool outcome is unknown"
+			}
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("run error = %v", err)
+			}
+			_, fileErr := os.Stat(filepath.Join(root, "target"))
+			if (kind == Intent && !errors.Is(fileErr, os.ErrNotExist)) || (kind == ToolResult && fileErr != nil) {
+				t.Fatalf("unexpected side effect: %v", fileErr)
+			}
+			id := j.Header.ID
+			must(t, j.Close())
+			j, err = Open(dir, id)
+			must(t, err)
+			defer j.Close()
+			warnings, err := j.Recover()
+			must(t, err)
+			if len(warnings) != 1 || (kind == ToolResult) != strings.Contains(warnings[0], "outcome is unknown") {
+				t.Fatalf("recovery warnings = %v", warnings)
+			}
+		})
+	}
+}
+
+func TestJournalRedactsKnownCredentials(t *testing.T) {
+	dir, root := t.TempDir(), t.TempDir()
+	j, err := Create(dir, root)
+	must(t, err)
+	defer j.Close()
+	secret := "very-secret-key"
+	s := Service{Journal: j, Secrets: []string{secret}}
+	must(t, s.Begin("prompt "+secret, root))
+	res := writeCalls("a")
+	res.Message.Blocks[0].Call.Arguments = []byte(`{"path":"test","content":"very-secret-\u006bey"}`)
+	must(t, s.Observe(t.Context(), agent.Event{Type: agent.TurnFinished, Message: &res.Message}))
+	must(t, s.Observe(t.Context(), agent.Event{Type: agent.ToolStarted, ToolCallID: "a"}))
+	must(t, s.Observe(t.Context(), agent.Event{Type: agent.ToolFinished, Outcome: &model.Outcome{ID: "a", Name: "write", Status: model.ToolOK, Output: secret}}))
+	m := assistant("answer " + secret).Message
+	must(t, s.Observe(t.Context(), agent.Event{Type: agent.TurnFinished, Message: &m}))
+	must(t, s.Observe(t.Context(), agent.Event{Type: agent.RunFinished, Status: agent.Succeeded}))
+	var out bytes.Buffer
+	must(t, j.Export(&out))
+	if text := out.String(); strings.Contains(text, "very-secret") || strings.Count(text, "[redacted]") < 4 {
+		t.Fatal("credentials were not scrubbed before export")
+	}
+}
+
+func TestJournalRestoresTurnUsage(t *testing.T) {
+	dir := t.TempDir()
+	j, err := Create(dir, t.TempDir())
+	must(t, err)
+	id := j.Header.ID
+	complete(t, j, "before usage was stored", "old answer")
+
+	s := Service{Journal: j}
+	must(t, s.Begin("new question", j.Header.Workspace))
+	msg := assistant("new answer").Message
+	recorded := model.Usage{InputTokens: 900, OutputTokens: 67, TotalTokens: 967, CacheReadTokens: 768, CacheReported: true}
+	must(t, s.Observe(t.Context(), agent.Event{Type: agent.TurnFinished, Message: &msg, Usage: &recorded}))
+	must(t, s.Observe(t.Context(), agent.Event{Type: agent.RunFinished, Status: agent.Succeeded}))
+	must(t, j.Close())
+
+	j, err = Open(dir, id)
+	must(t, err)
+	defer j.Close()
+	total, latest, seen := j.Usage()
+	if !seen || total.InputTokens != 900 || total.OutputTokens != 67 || total.CacheReadTokens != 768 || latest != recorded {
+		t.Fatalf("usage after reopen = %+v, latest = %+v, recorded = %t", total, latest, seen)
+	}
+}
+
+func TestCopySessionKeepsOnlySelectedAncestry(t *testing.T) {
+	workspace := t.TempDir()
+	store := Store{Dir: t.TempDir()}
+	original, err := store.Create(workspace)
+	must(t, err)
+	defer original.Close()
+	must(t, original.RecordModel("fixture/model"))
+	base := complete(t, original, "base prompt", "base answer")
+	left := complete(t, original, "left prompt", "left answer")
+	must(t, original.Branch(base))
+	right := complete(t, original, "right prompt", "right answer")
+	points, current := original.Checkpoints()
+	if current != right || len(points) != 3 || points[1].Parent != base || points[2].Parent != base || points[1].ForkFrom != base {
+		t.Fatalf("unexpected branch tree: %+v, current %s", points, current)
+	}
+	for _, test := range []struct{ through, want, other string }{
+		{left, "left answer", "right answer"},
+		{"", "right answer", "left answer"},
+	} {
+		copy, err := store.Copy(original, workspace, test.through, false)
+		must(t, err)
+		id := copy.Header.ID
+		if id == original.Header.ID || copy.Path() == original.Path() {
+			t.Fatal("copy did not create a separate session")
+		}
+		must(t, copy.Close())
+		copy, err = store.Open(id)
+		must(t, err)
+		msg := transcript(copy.Messages())
+		if !strings.Contains(msg, "base answer") || !strings.Contains(msg, test.want) || strings.Contains(msg, test.other) {
+			t.Fatalf("incorrect copied ancestry: %s", msg)
+		}
+		must(t, copy.Close())
+	}
+}

@@ -1,0 +1,22 @@
+# Local documentation
+/dev_docs/
+
+# Build and verification output
+/pigo
+/dist/
+/quality-offline.json
+/quality-live.json
+__pycache__/
+.DS_Store
+
+# Local credentials and environment overrides
+.env
+.env.*
+!.env.example
+!.env.*.example
+.pigo/
+auth.json
+*.key
+*.pem
+*.p12
+*.pfx

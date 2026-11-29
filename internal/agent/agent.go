@@ -1,0 +1,326 @@
+package agent
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/jiangbo202/pigo/internal/model"
+	"github.com/jiangbo202/pigo/internal/tools"
+)
+
+type EventType string
+
+const (
+	RunStarted   EventType = "run_started"
+	TurnStarted  EventType = "turn_started"
+	TextDelta    EventType = "text_delta"
+	TurnFinished EventType = "turn_finished"
+	Steered      EventType = "steered"
+	ToolStarted  EventType = "tool_started"
+	ToolFinished EventType = "tool_finished"
+	RunFinished  EventType = "run_finished"
+)
+
+type RunStatus string
+
+const (
+	Succeeded RunStatus = "succeeded"
+	Failed    RunStatus = "failed"
+	Canceled  RunStatus = "canceled"
+	TimedOut  RunStatus = "timed_out"
+)
+
+type Event struct {
+	Type       EventType
+	SessionID  string
+	RunID      string
+	TurnID     string
+	ToolCallID string
+	ToolName   string
+	Seq        int
+	Text       string
+	Status     RunStatus
+	Usage      *model.Usage
+	Message    *model.Message
+	Outcome    *model.Outcome
+	Err        error
+	Detail     string
+}
+
+// Observer receives events in order with synchronous backpressure. It should
+// return promptly on cancellation. Tool outcomes and the terminal event are
+// delivered even after cancellation so committed work can be reported.
+type Observer func(context.Context, Event) error
+
+type Limits struct {
+	Turns       int
+	Calls       int
+	OutputBytes int
+	Duration    time.Duration
+}
+
+type Runner struct {
+	Model              model.Client
+	Key                string
+	Tools              *tools.Registry
+	Limits             Limits
+	Observe            Observer
+	PrepareTurn        func(context.Context, model.Request) (model.Request, error)
+	Steering           <-chan string
+	SteeringOneAtATime bool
+	PollSteering       func() []string
+	PendingSteering    func() bool
+	Approve            func(context.Context, model.ToolCall, string) (bool, error)
+}
+
+var ErrBudget = errors.New("run budget exhausted")
+
+func (r Runner) Run(parent context.Context, sessionID string, request model.Request) (final model.Result, err error) {
+	ctx, cancel := context.WithTimeout(parent, r.Limits.Duration)
+	defer cancel()
+	if sessionID == "" {
+		sessionID = rand.Text()
+	}
+	runID := rand.Text()
+	seq := 0
+	emit := func(ctx context.Context, event Event) error {
+		seq++
+		event.Seq, event.SessionID, event.RunID = seq, sessionID, runID
+		if r.Observe != nil {
+			return r.Observe(ctx, event)
+		}
+		return nil
+	}
+	defer func() {
+		status := Succeeded
+		switch {
+		case errors.Is(err, context.Canceled):
+			status = Canceled
+		case errors.Is(err, context.DeadlineExceeded):
+			status = TimedOut
+		case err != nil:
+			status = Failed
+		}
+		endErr := emit(context.WithoutCancel(ctx), Event{Type: RunFinished, Status: status, Err: err})
+		if endErr != nil {
+			err = errors.Join(err, endErr)
+		}
+	}()
+	if err := emit(ctx, Event{Type: RunStarted}); err != nil {
+		return model.Result{}, err
+	}
+
+	request.Messages = append([]model.Message(nil), request.Messages...)
+	seen := make(map[string]bool)
+	remaining := r.Limits.OutputBytes
+	consume := func(size int) error {
+		if size > remaining {
+			return fmt.Errorf("%w: output bytes", ErrBudget)
+		}
+		remaining -= size
+		return nil
+	}
+	for turn := 1; turn <= r.Limits.Turns; turn++ {
+		if err := ctx.Err(); err != nil {
+			return model.Result{}, err
+		}
+		turnID := fmt.Sprintf("%s/%d", runID, turn)
+		var steering []string
+		if r.PollSteering != nil {
+			steering = r.PollSteering()
+		} else {
+			count := len(r.Steering)
+			if r.SteeringOneAtATime {
+				count = min(1, count)
+			}
+		drain:
+			for range count {
+				select {
+				case text := <-r.Steering:
+					steering = append(steering, text)
+				default:
+					break drain
+				}
+			}
+		}
+		for _, text := range steering {
+			message := model.Message{Role: model.User, Blocks: []model.Block{{Value: text}}}
+			if err := emit(ctx, Event{Type: Steered, TurnID: turnID, Message: &message}); err != nil {
+				return model.Result{}, err
+			}
+			request.Messages = append(request.Messages, message)
+		}
+		if err := emit(ctx, Event{Type: TurnStarted, TurnID: turnID}); err != nil {
+			return model.Result{}, err
+		}
+
+		input := request
+		if r.PrepareTurn != nil {
+			var err error
+			input, err = r.PrepareTurn(ctx, request)
+			if err != nil {
+				return model.Result{}, err
+			}
+		}
+		streamed := 0
+		if onReasoning := input.OnReasoning; onReasoning != nil {
+			input.OnReasoning = func(value string) error {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				if err := consume(len(value)); err != nil {
+					return err
+				}
+				streamed += len(value)
+				return onReasoning(value)
+			}
+		}
+		response, err := r.Model.Stream(ctx, r.Key, input, func(text string) error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if err := consume(len(text)); err != nil {
+				return err
+			}
+			streamed += len(text)
+			return emit(ctx, Event{Type: TextDelta, TurnID: turnID, Text: text})
+		})
+		if ctx.Err() != nil {
+			return model.Result{}, ctx.Err()
+		}
+		if err != nil {
+			return model.Result{}, err
+		}
+
+		calls, size, err := inspect(response, seen)
+		if err != nil {
+			return model.Result{}, err
+		}
+		if err := consume(max(0, size-streamed)); err != nil {
+			return model.Result{}, err
+		}
+		if err := emit(ctx, Event{Type: TurnFinished, TurnID: turnID, Usage: response.Usage, Message: &response.Message}); err != nil {
+			return model.Result{}, err
+		}
+		if len(calls) == 0 {
+			if turn < r.Limits.Turns && r.hasSteering() {
+				request.Messages = append(request.Messages, response.Message)
+				continue
+			}
+			return response, nil
+		}
+		if turn == r.Limits.Turns {
+			return model.Result{}, fmt.Errorf("%w: model turns", ErrBudget)
+		}
+		if len(seen)+len(calls) > r.Limits.Calls {
+			return model.Result{}, fmt.Errorf("%w: tool calls", ErrBudget)
+		}
+		if r.Tools == nil || len(request.Tools) == 0 {
+			return model.Result{}, fmt.Errorf("%w: tool calls without an enabled tool set", model.ErrProtocol)
+		}
+		request.Messages = append(request.Messages, response.Message)
+		for _, call := range calls {
+			if err := ctx.Err(); err != nil {
+				return model.Result{}, err
+			}
+			seen[call.ID] = true
+			var action tools.Action
+			var result model.Outcome
+			if r.hasSteering() {
+				result = model.Outcome{Status: model.ToolInterrupted, Output: "Skipped because a steering message is pending."}
+			} else {
+				action, result = r.Tools.Prepare(ctx, call)
+			}
+			if action.Apply != nil && r.Approve != nil && action.Preview != "" {
+				approved, err := r.Approve(ctx, call, action.Preview)
+				if err != nil {
+					return model.Result{}, err
+				}
+				if !approved {
+					action.Apply = nil
+					result = model.Outcome{Status: model.ToolDenied, Output: "tool operation was declined by the user"}
+				}
+			}
+			if action.Apply != nil {
+				if err := emit(ctx, Event{Type: ToolStarted, TurnID: turnID, ToolCallID: call.ID, ToolName: call.Name, Text: action.Preview, Detail: action.Detail}); err != nil {
+					return model.Result{}, err
+				}
+				if err := ctx.Err(); err != nil {
+					result.Status, result.Output = model.ToolInterrupted, err.Error()
+				} else {
+					result = action.Apply(ctx)
+				}
+			}
+			result.ID, result.Name = call.ID, call.Name
+			snapshot := result
+			if err := emit(context.WithoutCancel(ctx), Event{
+				Type: ToolFinished, TurnID: turnID, ToolCallID: call.ID, Outcome: &snapshot,
+			}); err != nil {
+				return model.Result{}, err
+			}
+			if err := ctx.Err(); err != nil {
+				return model.Result{}, err
+			}
+			if err := consume(len(result.Output)); err != nil {
+				return model.Result{}, err
+			}
+			request.Messages = append(request.Messages, model.Message{Role: model.ToolResult, Outcome: &result})
+		}
+	}
+	return model.Result{}, fmt.Errorf("%w: model turns", ErrBudget)
+}
+
+func inspect(result model.Result, seen map[string]bool) ([]model.ToolCall, int, error) {
+	var calls []model.ToolCall
+	var text strings.Builder
+	size := len(result.Message.Reasoning)
+	for _, item := range result.Message.Replay {
+		size += len(item)
+	}
+	ids := make(map[string]bool)
+	if result.Message.Role != model.Assistant || result.Message.Outcome != nil {
+		return nil, 0, fmt.Errorf("%w: expected an assistant message", model.ErrProtocol)
+	}
+	for _, block := range result.Message.Blocks {
+		if block.Call == nil {
+			if !utf8.ValidString(block.Value) {
+				return nil, 0, fmt.Errorf("%w: message text is not UTF-8", model.ErrProtocol)
+			}
+			text.WriteString(block.Value)
+			size += len(block.Value)
+			continue
+		}
+		call := *block.Call
+		if block.Value != "" || strings.TrimSpace(call.ID) == "" || len(call.ID) > 256 ||
+			ids[call.ID] || seen[call.ID] || strings.TrimSpace(call.Name) == "" || len(call.Name) > 128 || len(call.Arguments) > model.MaxArgumentsBytes ||
+			!utf8.Valid(call.Arguments) || !json.Valid(call.Arguments) {
+			return nil, 0, fmt.Errorf("%w: malformed or repeated tool call", model.ErrProtocol)
+		}
+		ids[call.ID] = true
+		calls = append(calls, call)
+		size += len(call.ID) + len(call.Name) + len(call.Arguments)
+	}
+	if len(calls) > 0 && result.Stop == model.StopTools {
+		return calls, size, nil
+	}
+	if len(calls) == 0 && result.Stop == model.StopCompleted {
+		if strings.TrimSpace(text.String()) == "" {
+			return nil, 0, model.ErrEmptyResponse
+		}
+		return nil, size, nil
+	}
+	return nil, 0, fmt.Errorf("%w: finish reason does not match the assistant message", model.ErrProtocol)
+}
+
+func (r Runner) hasSteering() bool {
+	if r.PendingSteering != nil {
+		return r.PendingSteering()
+	}
+	return len(r.Steering) > 0
+}

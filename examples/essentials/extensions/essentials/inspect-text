@@ -1,0 +1,23 @@
+#!/usr/bin/env python3
+"""Minimal example of a read-only Pigo extension over stdio JSONL."""
+
+import json
+import sys
+
+
+for line in sys.stdin:
+    request = json.loads(line)
+    method = request.get("method")
+    if method in {"shutdown", "cancel"}:
+        break
+    request_id = request["id"]
+    if method == "initialize" and request["params"]["protocol_version"] == 1:
+        result = {"protocol_version": 1, "extension_id": "essentials"}
+    elif method == "tool/call" and request["params"]["name"] == "inspect_text":
+        text = request["params"]["arguments"]["text"]
+        description = f"{len(text.splitlines())} lines, {len(text)} characters"
+        result = {"status": "ok", "output": description}
+    else:
+        print(json.dumps({"id": request_id, "error": {"code": "unknown_method"}}), flush=True)
+        continue
+    print(json.dumps({"id": request_id, "result": result}), flush=True)

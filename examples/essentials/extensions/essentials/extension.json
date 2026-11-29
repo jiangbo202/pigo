@@ -1,0 +1,13 @@
+{
+  "id": "essentials",
+  "version": "1.0.0",
+  "protocolMin": 1,
+  "protocolMax": 1,
+  "entry": "inspect-text",
+  "tools": [{
+    "name": "inspect_text",
+    "description": "Count lines and characters in supplied text without accessing the project.",
+    "permission": "read",
+    "fields": [{"name":"text","type":"string","required":true,"max":2048}]
+  }]
+}

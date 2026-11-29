@@ -1,0 +1,4 @@
+第一行是中文。
+The next line is blank.
+
+第四行包含 emoji 🐷 和重音字母 café。

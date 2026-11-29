@@ -1,0 +1,3 @@
+{"request":{"id":"beta-client","method":"initialize","params":{"protocol_version":1}},"response":{"id":"beta-client","result":{"capabilities":["prompt","cancel","session/list","session/resume","session/snapshot","tool/approve","tool/deny","shutdown"],"commit":"local-db95d117ea43585f","protocol_version":1,"version":"0.2.0-beta.1"}}}
+{"request":{"id":2,"method":"session/snapshot","params":{}},"response":{"id":2,"result":{"approval":null,"busy":false,"events":null,"run_id":"","seq":0,"session_id":""}}}
+{"request":{"id":3,"method":"shutdown","params":{}},"response":{"id":3,"result":{"shutting_down":true}}}

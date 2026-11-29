@@ -1,0 +1,1 @@
+{"providers": [{"id": "fixture", "protocol": "openai-chat-completions", "endpoint": "http://127.0.0.1:18787/v1/chat/completions", "credentialEnv": "BETA_FIXTURE_KEY", "models": [{"id": "local", "contextTokens": 16000, "maxOutputTokens": 512, "tools": true}]}]}

@@ -1,0 +1,191 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+
+	tea "github.com/charmbracelet/bubbletea"
+
+	"github.com/jiangbo202/pigo/internal/session"
+)
+
+func shortSessionPrompt(prompt string) string {
+	prompt = strings.Join(strings.Fields(terminalText(prompt)), " ")
+	runes := []rune(prompt)
+	if len(runes) > 64 {
+		return string(runes[:64]) + "…"
+	}
+	return prompt
+}
+
+func (m *screen) openSessionPicker(command string) tea.Cmd {
+	var labels []string
+	values := map[string]string{}
+	current := ""
+	if command == "/resume" {
+		if m.run.sf.ephemeral {
+			m.preferenceNotice("--no-session cannot resume a session")
+			return nil
+		}
+		items, _, err := m.run.store.List(m.run.workspace.CWD)
+		if err != nil {
+			m.preferenceNotice(err.Error())
+			return nil
+		}
+		for _, item := range items {
+			preview := shortSessionPrompt(item.Preview)
+			if item.Name != "" {
+				preview = shortSessionPrompt(item.Name)
+			} else if preview == "" {
+				preview = "Empty conversation"
+			}
+			label := fmt.Sprintf("%s · %s · %s", item.Updated.Local().Format("01-02 15:04"), preview, item.Header.ID)
+			labels = append(labels, label)
+			values[label] = item.Header.ID
+			if m.active != nil && m.active.Header.ID == item.Header.ID {
+				current = label
+			}
+		}
+	} else if m.active != nil {
+		if m.treeFilter == "" {
+			m.treeFilter = "no-tools"
+		}
+		filter := m.treeFilter
+		if command == "/fork" {
+			filter = "user"
+		}
+		if command == "/tree" {
+			labels = append(labels, "root · Start of conversation")
+			values[labels[0]] = "root"
+			if m.active.Head() == "root" {
+				current = labels[0]
+			}
+		}
+		for _, item := range m.active.Tree(filter) {
+			marker := "  "
+			if item.Current {
+				marker = "● "
+			}
+			label := strings.Repeat("  ", min(4, max(0, item.Depth-1))) + marker + string(item.Kind) + " · " + shortSessionPrompt(item.Text)
+			if item.Label != "" {
+				label += " [" + item.Label + "]"
+			}
+			label += " · " + item.ID
+			labels = append(labels, label)
+			values[label] = item.ID
+			if item.Current {
+				current = label
+			}
+		}
+	}
+
+	if len(labels) == 0 {
+		m.preferenceNotice("No saved sessions or checkpoints available")
+		return nil
+	}
+	cmd := m.openPicker(command, labels, current)
+	m.preferences.values = values
+	return cmd
+}
+
+func (r *invocation) sessionCommand(ctx context.Context, active **session.Journal, command, arg string) {
+	if err := r.changeSessionContext(ctx, active, command, arg); err != nil {
+		r.fail(exitRun, err)
+	}
+}
+
+func (r *invocation) changeSession(active **session.Journal, command, arg string) error {
+	return r.changeSessionContext(context.Background(), active, command, arg)
+}
+func (r *invocation) changeSessionContext(ctx context.Context, active **session.Journal, command, arg string) error {
+	arg = strings.TrimSpace(arg)
+	journal := *active
+	if command == "/resume" {
+		if r.sf.ephemeral {
+			return errors.New("--no-session cannot resume a session")
+		}
+		if arg == "" {
+			var err error
+			arg, err = r.latestSessionID(r.store, r.workspace.CWD)
+			if err != nil {
+				return err
+			}
+		}
+		if journal != nil && arg == journal.Header.ID {
+			return nil
+		}
+		next, err := r.openSession(sessionFlags{resume: arg, otherWorkspace: r.sf.otherWorkspace}, r.workspace.CWD, r.store)
+		if err != nil {
+			return err
+		}
+		r.switchSession(active, next)
+		fmt.Fprintln(r.Diagnostics, "pigo: resumed", next.Header.ID)
+		return nil
+	}
+	if journal == nil {
+		return errors.New("no active conversation")
+	}
+	cmd := strings.TrimPrefix(command, "/")
+	if cmd == "tree" {
+		if arg == "" {
+			return journal.History(r.Output)
+		}
+		parts := strings.Fields(arg)
+		if len(parts) > 2 || (len(parts) == 2 && parts[1] != "--summary") {
+			return errors.New("usage: /tree MESSAGE_ID [--summary]")
+		}
+		target := parts[0]
+		if len(parts) == 2 {
+			return r.branchWithSummary(ctx, active, target)
+		}
+		if err := journal.Branch(target); err != nil {
+			return err
+		}
+		r.switchSession(active, journal)
+		fmt.Fprintln(r.Diagnostics, "pigo: selected checkpoint", arg)
+		return nil
+	}
+
+	through, draft := "", ""
+	if cmd == "fork" {
+		items, _ := journal.Checkpoints()
+		for _, item := range items {
+			if item.ID == arg {
+				through, draft = item.ForkFrom, item.Prompt
+				break
+			}
+		}
+		if through == "" {
+			var err error
+			through, draft, err = journal.ForkPoint(arg)
+			if err != nil {
+				return err
+			}
+		}
+	} else if arg != "" {
+		return errors.New("usage: /clone")
+	}
+	next, err := r.store.Copy(journal, r.workspace.CWD, through, r.sf.ephemeral)
+	if err != nil {
+		return err
+	}
+	r.switchSession(active, next)
+	fmt.Fprintln(r.Diagnostics, "pigo:", cmd+" created session", next.Header.ID)
+	if draft != "" && r.restoreDraft != nil {
+		r.restoreDraft(draft)
+	}
+	return nil
+}
+
+func (r *invocation) switchSession(active **session.Journal, next *session.Journal) {
+	if *active != nil && *active != next {
+		_ = (*active).Close()
+	}
+	*active = next
+	r.modelOverride, r.thinkingOverride, r.fastOverride = "", "", nil
+	if r.restoreHistory != nil {
+		r.restoreHistory(next)
+	}
+}

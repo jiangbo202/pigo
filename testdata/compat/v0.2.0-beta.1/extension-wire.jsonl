@@ -1,0 +1,2 @@
+{"request":{"id":1,"method":"initialize","params":{"protocol_version":1}},"response":{"id":1,"result":{"protocol_version":1,"extension_id":"essentials"}}}
+{"request":{"id":2,"method":"tool/call","params":{"name":"inspect_text","arguments":{"text":"Pigo SDK"}}},"response":{"id":2,"result":{"status":"ok","output":"1 lines, 8 characters"}}}
