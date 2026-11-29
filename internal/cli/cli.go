@@ -25,8 +25,10 @@ import (
 	"golang.org/x/term"
 )
 
+const DevelopmentVersion = "0.0.0-dev"
+
 var (
-	Version = "0.0.0-dev"
+	Version = DevelopmentVersion
 	Commit  = ""
 )
 

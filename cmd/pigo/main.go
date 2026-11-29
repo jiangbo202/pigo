@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"runtime/debug"
+	"strings"
 	"syscall"
 
 	"github.com/jiangbo202/pigo/internal/cli"
@@ -49,5 +51,10 @@ func run() int {
 }
 
 func main() {
+	if cli.Version == cli.DevelopmentVersion {
+		if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" && info.Main.Version != "(devel)" {
+			cli.Version = strings.TrimPrefix(info.Main.Version, "v")
+		}
+	}
 	os.Exit(run())
 }
