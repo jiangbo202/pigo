@@ -16,6 +16,8 @@
 
 交互中，未预先授权的文件修改和模型 Shell 调用需要确认。已有会话按工作目录保存在 `~/.pigo/agent/sessions/`。要临时运行，可加 `--no-session`。
 
+每次任务默认没有固定的模型请求轮数上限，`pigo --show-config` 中的 `limits.turns = 0` 表示使用这个默认值。需要限制轮数时，可在 `settings.json` 的 `limits` 对象中把 `turns` 设为 1 到 64 之间的整数。任务时长、工具调用次数和输出大小各有独立上限。
+
 ## 从脚本和程序调用
 
 用 `-p` 运行单次提示。加 `--mode json` 时，每行输出一个 JSON 事件。

@@ -46,7 +46,7 @@ type Settings struct {
 func LoadSettings(agentDir string, workspace Workspace, env func(string) string, defaultModel string) (Settings, []string, error) {
 	s := Settings{
 		SteeringMode: "all", FollowUpMode: "one-at-a-time", TUIMode: "fullscreen", ImagePreview: "auto", ImageWidth: 80, AutoCompact: true, Theme: "default", WheelLines: 3, AutocompleteItems: 4,
-		Model: defaultModel, MaxTurns: 8, MaxToolCalls: 24,
+		Model: defaultModel, MaxToolCalls: 24,
 		MaxOutputBytes: 512 << 10, Timeout: RunTimeout, LogLevel: "off", Sources: make(map[string]string),
 	}
 	var warnings []string

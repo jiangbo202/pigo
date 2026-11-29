@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -90,6 +91,66 @@ func TestModeParity(t *testing.T) {
 				}
 			} else if out.String() != "done\n" {
 				t.Fatalf("stdout=%q", out.String())
+			}
+		})
+	}
+}
+
+func TestModelTurnLimit(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		settings  string
+		wantTurns int
+		wantError bool
+	}{
+		{name: "default continues past eight turns", wantTurns: 9},
+		{name: "configured limit", settings: `{"limits":{"turns":8}}`, wantTurns: 8, wantError: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Chdir(t.TempDir())
+			dir := t.TempDir()
+			if tc.settings != "" {
+				if err := os.WriteFile(filepath.Join(dir, "settings.json"), []byte(tc.settings), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.WriteFile("target", []byte("fixture"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			var turns int
+			client := modeClient(func(_ context.Context, req model.Request, onText func(string) error) (model.Result, error) {
+				turns++
+				if turns > 1 {
+					last := req.Messages[len(req.Messages)-1].Outcome
+					if last == nil || last.Status != model.ToolOK || last.ID != fmt.Sprintf("tool_%d", turns-1) {
+						t.Fatalf("turn %d received tool result %+v", turns, last)
+					}
+				}
+				if turns == 9 {
+					if result := req.Messages[len(req.Messages)-1].Outcome; result.Name != "bash" || !strings.Contains(result.Output, "BUILD_OK") {
+						t.Fatalf("missing build result: %+v", result)
+					}
+					return textReply("build confirmed", onText)
+				}
+				call := model.ToolCall{ID: fmt.Sprintf("tool_%d", turns), Name: "read", Arguments: json.RawMessage(`{"path":"target"}`)}
+				if turns == 8 {
+					call.Name = "bash"
+					call.Arguments = json.RawMessage(`{"command":"printf BUILD_OK"}`)
+				}
+				return model.Result{Stop: model.StopTools, Message: model.Message{Role: model.Assistant, Blocks: []model.Block{{Call: &call}}}}, nil
+			})
+			var out, diag bytes.Buffer
+			app := stage4App(t, client, "", &out, &diag)
+			code := app.Run(t.Context(), []string{"--agent-dir", dir, "--no-session", "--allow-bash", "-p", "verify build"})
+			if turns != tc.wantTurns {
+				t.Fatalf("model turns = %d, want %d, stderr = %q", turns, tc.wantTurns, diag.String())
+			}
+			if tc.wantError {
+				if code != exitRun || !strings.Contains(diag.String(), "run budget exhausted: model turns") || strings.Contains(diag.String(), "bash:") {
+					t.Fatalf("exit = %d, stderr = %q", code, diag.String())
+				}
+			} else if code != exitOK || out.String() != "build confirmed\n" || !strings.Contains(diag.String(), "bash: ok (exit 0)") {
+				t.Fatalf("exit = %d, stdout = %q, stderr = %q", code, out.String(), diag.String())
 			}
 		})
 	}

@@ -59,7 +59,7 @@ type Event struct {
 type Observer func(context.Context, Event) error
 
 type Limits struct {
-	Turns       int
+	Turns       int // Zero means no model turn limit.
 	Calls       int
 	OutputBytes int
 	Duration    time.Duration
@@ -126,7 +126,7 @@ func (r Runner) Run(parent context.Context, sessionID string, request model.Requ
 		remaining -= size
 		return nil
 	}
-	for turn := 1; turn <= r.Limits.Turns; turn++ {
+	for turn := 1; ; turn++ {
 		if err := ctx.Err(); err != nil {
 			return model.Result{}, err
 		}
@@ -208,14 +208,15 @@ func (r Runner) Run(parent context.Context, sessionID string, request model.Requ
 		if err := emit(ctx, Event{Type: TurnFinished, TurnID: turnID, Usage: response.Usage, Message: &response.Message}); err != nil {
 			return model.Result{}, err
 		}
+		turnLimitReached := turn == r.Limits.Turns
 		if len(calls) == 0 {
-			if turn < r.Limits.Turns && r.hasSteering() {
+			if !turnLimitReached && r.hasSteering() {
 				request.Messages = append(request.Messages, response.Message)
 				continue
 			}
 			return response, nil
 		}
-		if turn == r.Limits.Turns {
+		if turnLimitReached {
 			return model.Result{}, fmt.Errorf("%w: model turns", ErrBudget)
 		}
 		if len(seen)+len(calls) > r.Limits.Calls {
@@ -273,7 +274,6 @@ func (r Runner) Run(parent context.Context, sessionID string, request model.Requ
 			request.Messages = append(request.Messages, model.Message{Role: model.ToolResult, Outcome: &result})
 		}
 	}
-	return model.Result{}, fmt.Errorf("%w: model turns", ErrBudget)
 }
 
 func inspect(result model.Result, seen map[string]bool) ([]model.ToolCall, int, error) {

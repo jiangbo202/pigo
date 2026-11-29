@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"time"
 )
@@ -37,7 +38,6 @@ func InstallSource(ctx context.Context, scope *os.Root, source string, transport
 		return Package{}, errors.New("expected github:OWNER/REPO/ID@VERSION with a pinned package version")
 	}
 	id := parts[2]
-	asset := id + "_" + version + ".tar.gz"
 	base := "https://github.com/" + parts[0] + "/" + parts[1] + "/releases/download/" + id + "-v" + version + "/"
 	client := &http.Client{Transport: transport, CheckRedirect: checkPackageRedirect}
 	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
@@ -47,13 +47,9 @@ func InstallSource(ctx context.Context, scope *os.Root, source string, transport
 	if err := downloadPackageAsset(ctx, client, base+"SHA256SUMS", maxResource, &sums); err != nil {
 		return Package{}, fmt.Errorf("download checksum: %w", err)
 	}
-	fields := strings.Fields(sums.String())
-	if len(fields) != 2 || fields[1] != asset {
-		return Package{}, fmt.Errorf("SHA256SUMS must contain one entry for %s", asset)
-	}
-	expected, err := hex.DecodeString(fields[0])
-	if err != nil || len(expected) != sha256.Size {
-		return Package{}, errors.New("invalid package SHA-256 checksum")
+	asset, expected, err := selectPackageAsset(sums.String(), id+"_"+version)
+	if err != nil {
+		return Package{}, err
 	}
 	stage, err := os.MkdirTemp("", "pigo-package-")
 	if err != nil {
@@ -86,6 +82,39 @@ func InstallSource(ctx context.Context, scope *os.Root, source string, transport
 		return Package{}, err
 	}
 	return installInScope(scope, directory, id, version)
+}
+
+func selectPackageAsset(checksums, prefix string) (string, []byte, error) {
+	const suffix = ".tar.gz"
+	universal := prefix + suffix
+	platform := runtime.GOOS + "_" + runtime.GOARCH
+	native := prefix + "_" + platform + suffix
+	digests := make(map[string][]byte)
+	for line := range strings.Lines(checksums) {
+		fields := strings.Fields(line)
+		if len(fields) == 0 {
+			continue
+		}
+		if len(fields) != 2 {
+			return "", nil, errors.New("invalid record in SHA256SUMS")
+		}
+		digest, err := hex.DecodeString(fields[0])
+		if err != nil || len(digest) != sha256.Size {
+			return "", nil, errors.New("invalid package SHA-256 checksum")
+		}
+		name := fields[1]
+		if _, exists := digests[name]; exists {
+			return "", nil, fmt.Errorf("duplicate checksum entry for %s", name)
+		}
+		digests[name] = digest
+	}
+	if digest, ok := digests[native]; ok {
+		return native, digest, nil
+	}
+	if digest, ok := digests[universal]; ok {
+		return universal, digest, nil
+	}
+	return "", nil, fmt.Errorf("no package for %s/%s: SHA256SUMS must contain one entry for %s or %s", runtime.GOOS, runtime.GOARCH, native, universal)
 }
 
 func checkPackageRedirect(req *http.Request, via []*http.Request) error {

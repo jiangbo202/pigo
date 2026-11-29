@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -24,16 +25,25 @@ func TestGitHubPackageInstall(t *testing.T) {
 	const base = "https://github.com/demo/extensions/releases/download/sample-v1.0.0/"
 	const asset = "sample_1.0.0.tar.gz"
 	const redirected = "https://release-assets.githubusercontent.com/example"
+	const otherPlatform = "sample_1.0.0_other_os.tar.gz"
+	native := "sample_1.0.0_" + runtime.GOOS + "_" + runtime.GOARCH + ".tar.gz"
 	for _, tc := range []struct {
 		name, manifestVersion, checksumName, redirect, failure string
 		enableFlag                                             string
 		local                                                  bool
+		archives                                               []string
+		download                                               string
 	}{
 		{name: "enable by default", manifestVersion: "1.0.0"},
 		{name: "install without enabling", manifestVersion: "1.0.0", enableFlag: "--enable=false"},
 		{name: "accept explicit enable", manifestVersion: "1.0.0", enableFlag: "--enable"},
 		{name: "invalid checksum", manifestVersion: "1.0.0", checksumName: "other.tar.gz", failure: "one entry for"},
 		{name: "checksum mismatch", manifestVersion: "1.0.0", failure: "SHA-256 mismatch"},
+		{name: "select native archive", manifestVersion: "1.0.0", archives: []string{otherPlatform, native}, download: native},
+		{name: "prefer native over universal", manifestVersion: "1.0.0", archives: []string{asset, native}, download: native},
+		{name: "use universal fallback", manifestVersion: "1.0.0", archives: []string{otherPlatform, asset}, download: asset},
+		{name: "missing native archive", manifestVersion: "1.0.0", archives: []string{otherPlatform}, failure: "no package for"},
+		{name: "duplicate native checksum", manifestVersion: "1.0.0", archives: []string{native, native}, failure: "duplicate checksum"},
 		{name: "incorrect package version", manifestVersion: "2.0.0", failure: "expected package sample@1.0.0"},
 		{name: "refuse non-GitHub redirect", manifestVersion: "1.0.0", redirect: "https://example.invalid/asset", failure: "outside GitHub"},
 		{name: "require local trust before downloading", manifestVersion: "1.0.0", local: true, failure: "trust this project"},
@@ -50,6 +60,22 @@ func TestGitHubPackageInstall(t *testing.T) {
 			if tc.checksumName != "" {
 				checksumName = tc.checksumName
 			}
+			download := asset
+			if tc.download != "" {
+				download = tc.download
+			}
+			checksums := fmt.Sprintf("%x  %s\n", digest, checksumName)
+			if len(tc.archives) > 0 {
+				var sums strings.Builder
+				for _, name := range tc.archives {
+					sum := sha256.Sum256([]byte(name))
+					if name == download {
+						sum = digest
+					}
+					fmt.Fprintf(&sums, "%x  %s\n", sum, name)
+				}
+				checksums = sums.String()
+			}
 			var requests []string
 			app.packageTransport = packageTransportFunc(func(req *http.Request) (*http.Response, error) {
 				url := req.URL.String()
@@ -57,8 +83,8 @@ func TestGitHubPackageInstall(t *testing.T) {
 				resp := &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Request: req}
 				switch url {
 				case base + "SHA256SUMS":
-					resp.Body = io.NopCloser(strings.NewReader(fmt.Sprintf("%x  %s\n", digest, checksumName)))
-				case base + asset:
+					resp.Body = io.NopCloser(strings.NewReader(checksums))
+				case base + download:
 					resp.StatusCode = http.StatusFound
 					location := redirected
 					if tc.redirect != "" {
