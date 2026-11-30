@@ -506,6 +506,19 @@ func (r *invocation) runPromptWithAttachments(ctx context.Context, active **sess
 		price = nil // Standard rates do not describe priority processing.
 	}
 	service := session.Service{Journal: journal, Secrets: secrets, Pricing: price}
+	retries := r.settings.MaxRetries
+	if !r.settings.RetryEnabled {
+		retries = 0
+	}
+	selection.Client = model.RetryClient{
+		Client: selection.Client, MaxRetries: retries, BaseDelay: r.settings.RetryBaseDelay, IdleTimeout: r.settings.HTTPIdleTimeout,
+		Notify: func(attempt int, delay time.Duration) {
+			if r.view != nil {
+				r.view.resetLine()
+			}
+			a.notices([]string{fmt.Sprintf("retrying model request (%d/%d) in %s", attempt, retries, delay)})
+		},
+	}
 	lifecycle := session.Context{
 		DisableAutoCompact: !r.settings.AutoCompact, Window: selection.Model.ContextTokens, AdaptiveOutput: r.settings.OutputTokens == 0, Selection: selection, Key: key, ModelName: modelName, Service: service,
 		Notify: func(note string) {
@@ -516,8 +529,11 @@ func (r *invocation) runPromptWithAttachments(ctx context.Context, active **sess
 		},
 	}
 	if compact {
-		compactCtx, cancel := context.WithTimeout(ctx, r.settings.Timeout)
+		compactCtx, cancel := agent.WithRunTimeout(ctx, r.settings.Timeout)
 		err := lifecycle.Compact(compactCtx, request)
+		if compactCtx.Err() == context.DeadlineExceeded && ctx.Err() == nil {
+			err = fmt.Errorf("compaction exceeded its time limit (%s): %w", r.settings.Timeout, compactCtx.Err())
+		}
 		cancel()
 		if err != nil {
 			return failRun(err)

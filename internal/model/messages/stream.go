@@ -67,8 +67,8 @@ func decode(r io.Reader, onText func(string) error) (model.Result, error) {
 		case "ping":
 			continue
 		case "error":
-			if streamhttp.ContextOverflowError(e.Error) {
-				return model.Result{}, model.ErrContextOverflow
+			if err := streamhttp.ClassifyStreamError(e.Error); err != nil {
+				return model.Result{}, err
 			}
 			return model.Result{}, fmt.Errorf("%w: Messages stream reported an error", model.ErrRemote)
 		case "message_start":

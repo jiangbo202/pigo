@@ -82,8 +82,15 @@ type Runner struct {
 
 var ErrBudget = errors.New("run budget exhausted")
 
+func WithRunTimeout(parent context.Context, duration time.Duration) (context.Context, context.CancelFunc) {
+	if duration > 0 {
+		return context.WithTimeout(parent, duration)
+	}
+	return context.WithCancel(parent)
+}
+
 func (r Runner) Run(parent context.Context, sessionID string, request model.Request) (final model.Result, err error) {
-	ctx, cancel := context.WithTimeout(parent, r.Limits.Duration)
+	ctx, cancel := WithRunTimeout(parent, r.Limits.Duration)
 	defer cancel()
 	if sessionID == "" {
 		sessionID = rand.Text()
@@ -99,6 +106,9 @@ func (r Runner) Run(parent context.Context, sessionID string, request model.Requ
 		return nil
 	}
 	defer func() {
+		if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == context.DeadlineExceeded && parent.Err() == nil {
+			err = fmt.Errorf("task exceeded its time limit (%s): %w", r.Limits.Duration, err)
+		}
 		status := Succeeded
 		switch {
 		case errors.Is(err, context.Canceled):

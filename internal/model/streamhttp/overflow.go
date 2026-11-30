@@ -3,21 +3,35 @@ package streamhttp
 import (
 	"encoding/json"
 	"strings"
+
+	"github.com/jiangbo202/pigo/internal/model"
 )
 
-func ContextOverflowError(raw json.RawMessage) bool {
+func ClassifyStreamError(raw json.RawMessage) error {
 	var failure struct {
 		Code    string
 		Type    string
 		Message string
 	}
-	return json.Unmarshal(raw, &failure) == nil && (IsContextOverflow(failure.Code, failure.Message) || IsContextOverflow(failure.Type, ""))
+	if json.Unmarshal(raw, &failure) != nil {
+		return nil
+	}
+	if err := ClassifyProviderError(failure.Code, failure.Message); err != nil {
+		return err
+	}
+	return ClassifyProviderError(failure.Type, "")
 }
 
-func IsContextOverflow(code, message string) bool {
+func ClassifyProviderError(code, message string) error {
 	switch code {
 	case "context_length_exceeded", "context_window_exceeded", "model_context_window_exceeded":
-		return true
+		return model.ErrContextOverflow
+	case "rate_limit_exceeded", "rate_limit_error", "too_many_requests":
+		return model.ErrRateLimit
+	case "insufficient_quota", "usage_limit_reached", "billing_hard_limit_reached":
+		return model.ErrQuota
+	case "overloaded_error", "server_error", "api_error", "service_unavailable", "timeout":
+		return model.ErrTransient
 	}
 	message = strings.ToLower(message)
 	for _, phrase := range []string{
@@ -25,8 +39,8 @@ func IsContextOverflow(code, message string) bool {
 		"context window exceeded", "context window exceeds limit", "exceeds the available context size",
 	} {
 		if strings.Contains(message, phrase) {
-			return true
+			return model.ErrContextOverflow
 		}
 	}
-	return false
+	return nil
 }

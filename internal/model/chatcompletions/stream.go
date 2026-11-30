@@ -74,8 +74,8 @@ func decodeStream(r io.Reader, onText, onReasoning func(string) error) (model.Re
 			return model.Result{}, fmt.Errorf("%w: malformed JSON event", model.ErrProtocol)
 		}
 		if len(event.Error) != 0 && string(event.Error) != "null" {
-			if streamhttp.ContextOverflowError(event.Error) {
-				return model.Result{}, model.ErrContextOverflow
+			if err := streamhttp.ClassifyStreamError(event.Error); err != nil {
+				return model.Result{}, err
 			}
 			return model.Result{}, fmt.Errorf("%w: stream reported an error", model.ErrRemote)
 		}
@@ -108,7 +108,7 @@ func decodeStream(r io.Reader, onText, onReasoning func(string) error) (model.Re
 		case "model_context_window_exceeded":
 			return model.Result{}, model.ErrContextOverflow
 		case "insufficient_system_resource":
-			return model.Result{}, fmt.Errorf("%w: provider reported insufficient system resources", model.ErrRemote)
+			return model.Result{}, fmt.Errorf("%w: provider reported insufficient system resources (%w)", model.ErrRemote, model.ErrTransient)
 		case "aborted":
 			return model.Result{}, fmt.Errorf("%w: provider aborted generation", model.ErrInterrupted)
 		default:

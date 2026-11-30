@@ -54,6 +54,7 @@ func transportCategory(err error) string {
 	}
 }
 func Send(ctx context.Context, client *http.Client, endpoint string, headers http.Header, body []byte) (*http.Response, error) {
+	idle, managed := model.ManagedHTTPRetry(ctx)
 	for attempt := 1; ; attempt++ {
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 		if err != nil {
@@ -64,12 +65,21 @@ func Send(ctx context.Context, client *http.Client, endpoint string, headers htt
 		for name, values := range headers {
 			req.Header[name] = values
 		}
-		resp, err := client.Do(req)
+		resp, err := doWithIdleTimeout(client, req, idle)
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
-			return nil, fmt.Errorf("%w: HTTP transport error (%s)", model.ErrRemote, transportCategory(err))
+			if errors.Is(err, model.ErrModelIdleTimeout) {
+				return nil, err
+			}
+			failure := fmt.Errorf("%w: HTTP transport error (%s)", model.ErrRemote, transportCategory(err))
+			var temporary net.Error
+			if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) ||
+				(errors.As(err, &temporary) && temporary.Timeout()) {
+				return nil, fmt.Errorf("%w (%w)", failure, model.ErrTransient)
+			}
+			return nil, failure
 		}
 		status := resp.StatusCode
 		if status == http.StatusOK {
@@ -83,17 +93,30 @@ func Send(ctx context.Context, client *http.Client, endpoint string, headers htt
 
 		failure := httpError(status)
 		// Inspect only a bounded structured error and never surface provider text.
-		if status == http.StatusBadRequest || status == http.StatusRequestEntityTooLarge || status == http.StatusUnprocessableEntity {
+		if status == http.StatusBadRequest || status == http.StatusRequestEntityTooLarge || status == http.StatusUnprocessableEntity || status == http.StatusTooManyRequests {
 			var payload struct{ Error json.RawMessage }
-			if json.NewDecoder(io.LimitReader(resp.Body, 32<<10)).Decode(&payload) == nil && ContextOverflowError(payload.Error) {
-				failure = fmt.Errorf("%w (HTTP %d)", model.ErrContextOverflow, status)
+			if json.NewDecoder(io.LimitReader(resp.Body, 32<<10)).Decode(&payload) == nil {
+				category := ClassifyStreamError(payload.Error)
+				switch {
+				case status != http.StatusTooManyRequests && errors.Is(category, model.ErrContextOverflow):
+					failure = fmt.Errorf("%w (HTTP %d)", model.ErrContextOverflow, status)
+				case status == http.StatusTooManyRequests && errors.Is(category, model.ErrQuota):
+					failure = fmt.Errorf("%w: %w", failure, model.ErrQuota)
+				}
 			}
 		}
 		resp.Body.Close()
-		if attempt == maxAttempts || !retryable(status) {
+		if !retryable(status) || errors.Is(failure, model.ErrQuota) {
 			return nil, failure
 		}
-		delay := max(time.Duration(attempt)*100*time.Millisecond, retryAfter(resp.Header.Get("Retry-After")))
+		after := retryAfter(resp.Header.Get("Retry-After"))
+		if managed {
+			return nil, &model.RetryAfterError{Err: fmt.Errorf("%w (%w)", failure, model.ErrTransient), After: after}
+		}
+		if attempt == maxAttempts {
+			return nil, failure
+		}
+		delay := max(time.Duration(attempt)*100*time.Millisecond, after)
 		if err := wait(ctx, delay); err != nil {
 			return nil, err
 		}
@@ -113,7 +136,7 @@ func httpError(status int) error {
 
 func retryable(status int) bool {
 	switch status {
-	case http.StatusTooManyRequests, http.StatusInternalServerError,
+	case http.StatusRequestTimeout, http.StatusTooManyRequests, http.StatusInternalServerError,
 		http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout, 529:
 		return true
 	default:

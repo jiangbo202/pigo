@@ -36,6 +36,10 @@ type Settings struct {
 	MaxToolCalls           int
 	MaxOutputBytes         int
 	Timeout                time.Duration
+	HTTPIdleTimeout        time.Duration
+	RetryEnabled           bool
+	MaxRetries             int
+	RetryBaseDelay         time.Duration
 	LogLevel               string
 	Write, Overwrite, Bash bool
 	AppendInstructions     []string
@@ -48,7 +52,9 @@ func LoadSettings(agentDir string, workspace Workspace, env func(string) string,
 		SteeringMode: "all", FollowUpMode: "one-at-a-time", TUIMode: "fullscreen", ImagePreview: "auto", ImageWidth: 80, AutoCompact: true, Theme: "default", WheelLines: 3, AutocompleteItems: 4,
 		Model: defaultModel, MaxToolCalls: 24,
 		Bash:           true,
-		MaxOutputBytes: 512 << 10, Timeout: RunTimeout, LogLevel: "off", Sources: make(map[string]string),
+		MaxOutputBytes: 512 << 10, HTTPIdleTimeout: 5 * time.Minute,
+		RetryEnabled: true, MaxRetries: 3, RetryBaseDelay: 2 * time.Second,
+		LogLevel: "off", Sources: make(map[string]string),
 	}
 	var warnings []string
 	load := func(dir, file string, project bool) error {
@@ -187,7 +193,7 @@ func (s *Settings) apply(data string, source string, project bool, warnings *[]s
 			if err := s.set(field, value, source); err != nil {
 				return err
 			}
-		case "limits", "permissions":
+		case "limits", "permissions", "retry":
 			if project && field == "permissions" {
 				*warnings = append(*warnings, fmt.Sprintf("%s: project permissions ignored", source))
 				continue
@@ -262,8 +268,12 @@ func (s *Settings) set(field string, data json.RawMessage, source string) error 
 		value = &s.MaxToolCalls
 	case "limits.outputBytes":
 		value = &s.MaxOutputBytes
-	case "limits.seconds":
+	case "limits.seconds", "httpIdleTimeoutMs", "retry.baseDelayMs":
 		value = new(int)
+	case "retry.enabled":
+		value = &s.RetryEnabled
+	case "retry.maxRetries":
+		value = &s.MaxRetries
 	case "logLevel":
 		value = &s.LogLevel
 	case "appendInstructions":
@@ -341,14 +351,26 @@ func (s *Settings) set(field string, data json.RawMessage, source string) error 
 				return invalid("entry exceeds 16 KiB")
 			}
 		}
-	case "outputTokens", "limits.turns", "limits.toolCalls", "limits.outputBytes", "limits.seconds":
-		bounds := map[string]int{"outputTokens": 1 << 20, "limits.turns": 64, "limits.toolCalls": 128, "limits.outputBytes": 4 << 20, "limits.seconds": 1800}
-		number := *value.(*int)
-		if number < 1 || number > bounds[field] {
-			return invalid("out of range 1–" + strconv.Itoa(bounds[field]))
+	case "outputTokens", "limits.turns", "limits.toolCalls", "limits.outputBytes", "limits.seconds",
+		"httpIdleTimeoutMs", "retry.maxRetries", "retry.baseDelayMs":
+		bounds := map[string]int{"outputTokens": 1 << 20, "limits.turns": 64, "limits.toolCalls": 128, "limits.outputBytes": 4 << 20,
+			"limits.seconds": 1800, "httpIdleTimeoutMs": 1800000, "retry.maxRetries": 10, "retry.baseDelayMs": 60000}
+		minimum := 1
+		switch field {
+		case "limits.seconds", "httpIdleTimeoutMs", "retry.maxRetries", "retry.baseDelayMs":
+			minimum = 0
 		}
-		if field == "limits.seconds" {
+		number := *value.(*int)
+		if number < minimum || number > bounds[field] {
+			return invalid("out of range " + strconv.Itoa(minimum) + "–" + strconv.Itoa(bounds[field]))
+		}
+		switch field {
+		case "limits.seconds":
 			s.Timeout = time.Duration(number) * time.Second
+		case "httpIdleTimeoutMs":
+			s.HTTPIdleTimeout = time.Duration(number) * time.Millisecond
+		case "retry.baseDelayMs":
+			s.RetryBaseDelay = time.Duration(number) * time.Millisecond
 		}
 	}
 	s.Sources[field] = source

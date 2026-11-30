@@ -18,7 +18,9 @@ Pigo CLI 默认直接执行模型请求的 Bash 命令。用 `pigo --allow-bash=
 
 已有会话按工作目录保存在 `~/.pigo/agent/sessions/`。要临时运行，可加 `--no-session`。
 
-每次任务默认没有固定的模型请求轮数上限，`pigo --show-config` 中的 `limits.turns = 0` 表示使用这个默认值。需要限制轮数时，可在 `settings.json` 的 `limits` 对象中把 `turns` 设为 1 到 64 之间的整数。任务时长、工具调用次数和输出大小各有独立上限。
+任务默认没有固定的模型轮数或总时长上限。可在 `settings.json` 的 `limits` 对象中设置 `turns` 或 `seconds`。工具调用次数和输出大小各有独立上限。
+
+模型 HTTP 请求默认在连续 5 分钟没有收到响应数据时超时。限流、供应商过载和连接中断等暂时性错误，在本次请求尚未输出内容时默认最多重试 3 次，依次等待 2、4、8 秒，并遵守不超过 60 秒的 `Retry-After`。已完成的工具不会重跑。可在 `settings.json` 用 `httpIdleTimeoutMs` 设置空闲超时，`0` 表示关闭。`retry` 对象可设置 `enabled`、`maxRetries` 和 `baseDelayMs`，实际值可用 `pigo --show-config` 查看。
 
 自动压缩在每次模型请求前检查上下文。任务内已有供应商用量时，Pigo 用该用量加上后续消息的估算值。接近上限时，Pigo 可以把当前任务较早的完整工具调用批次压成摘要，保留最近的调用及结果。历史仍可从会话记录查看。供应商明确报告上下文溢出且本次请求尚未输出内容时，Pigo 会尝试压缩并重试一次。可在 `/settings` 中调整自动压缩，或用 `/compact` 手动压缩。
 

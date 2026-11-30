@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -42,8 +43,9 @@ func TestPrintOverHTTP(t *testing.T) {
 		{name: "stream", args: []string{"--stream"}, body: firstText + stopChunk + done, wantOutput: "你好\n", attempts: 1},
 		{name: "empty", body: stopChunk + done, wantCode: 1, wantError: "no text", attempts: 1},
 		{name: "401", status: 401, body: testKey, wantCode: 1, wantError: "authentication", attempts: 1},
-		{name: "429", status: 429, body: testKey, wantCode: 1, wantError: "rate limit", attempts: 3},
-		{name: "503", status: 503, body: testKey, wantCode: 1, wantError: "HTTP 503", attempts: 3},
+		{name: "429", status: 429, body: testKey, wantCode: 1, wantError: "rate limit", attempts: 4},
+		{name: "quota", status: 429, body: `{"error":{"code":"insufficient_quota","message":"` + testKey + `"}}`, wantCode: 1, wantError: "quota exhausted", attempts: 1},
+		{name: "503", status: 503, body: testKey, wantCode: 1, wantError: "HTTP 503", attempts: 4},
 		{name: "454", status: 454, body: testKey, wantCode: 1, wantError: "HTTP 454", attempts: 1},
 		{name: "disconnect in print", body: firstText, wantCode: 1, wantError: "ended before completion", attempts: 1},
 		{name: "disconnect in stream", args: []string{"--stream"}, body: firstText, wantCode: 1, wantOutput: "你好\n", wantError: "ended before completion", attempts: 1},
@@ -91,7 +93,11 @@ func TestPrintOverHTTP(t *testing.T) {
 				}
 				return ""
 			})
-			code := app.Run(context.Background(), append([]string{"--no-session", "-p", "解释 Go context"}, tc.args...))
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "settings.json"), []byte(`{"retry":{"baseDelayMs":0}}`), 0600); err != nil {
+				t.Fatal(err)
+			}
+			code := app.Run(t.Context(), append([]string{"--agent-dir", dir, "--no-session", "-p", "解释 Go context"}, tc.args...))
 			assertRun(t, code, tc.wantCode, stdout.String(), tc.wantOutput, stderr.String(), tc.wantError)
 			if attempts.Load() != tc.attempts || transport.closed.Load() != tc.attempts {
 				t.Errorf("attempts = %d, bodies closed = %d, want %d each", attempts.Load(), transport.closed.Load(), tc.attempts)
@@ -275,6 +281,61 @@ func TestDeadlineDuringRetry(t *testing.T) {
 	assertRun(t, code, 1, stdout.String(), "", stderr.String(), "model request timed out")
 	if attempts.Load() != 1 || transport.closed.Load() != 1 {
 		t.Errorf("attempts = %d, bodies closed = %d, want 1 each", attempts.Load(), transport.closed.Load())
+	}
+}
+
+func TestCLIModelRetriesIdleAndTransientFailures(t *testing.T) {
+	var attempts atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if _, err := io.Copy(io.Discard, req.Body); err != nil {
+			return
+		}
+		switch attempts.Add(1) {
+		case 1:
+			<-req.Context().Done()
+			return
+		case 2:
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.(http.Flusher).Flush()
+			<-req.Context().Done()
+			return
+		case 3:
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		case 4:
+		default:
+			t.Error("retry budget was exceeded")
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		for _, chunk := range []string{firstText, stopChunk, done} {
+			select {
+			case <-time.After(120 * time.Millisecond):
+			case <-req.Context().Done():
+				return
+			}
+			fmt.Fprint(w, chunk)
+			w.(http.Flusher).Flush()
+		}
+	}))
+	defer server.Close()
+	var out, diag bytes.Buffer
+	app, _ := newTestApp(t, server, &out, &diag, func(key string) string {
+		if key == "OPENAI_API_KEY" {
+			return testKey
+		}
+		return ""
+	})
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "settings.json"), []byte(`{"httpIdleTimeoutMs":250,"retry":{"baseDelayMs":1}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
+	defer cancel()
+	code := app.Run(ctx, []string{"--agent-dir", dir, "--no-session", "-p", "test"})
+	if code != 0 || out.String() != "你好\n" || attempts.Load() != 4 || !strings.Contains(diag.String(), "retrying model request (3/3) in 4ms") {
+		t.Fatalf("exit = %d, stdout = %q, stderr = %q, attempts = %d", code, out.String(), diag.String(), attempts.Load())
 	}
 }
 

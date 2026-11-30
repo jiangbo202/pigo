@@ -82,7 +82,7 @@ func (r *Reader) Next() ([]byte, error) {
 		data = append(data, value...)
 		data = append(data, '\n')
 	}
-	if err := r.lines.Err(); errors.Is(err, model.ErrProtocol) {
+	if err := r.lines.Err(); errors.Is(err, model.ErrProtocol) || errors.Is(err, model.ErrModelIdleTimeout) {
 		return nil, err
 	}
 	return nil, fmt.Errorf("%w: missing SSE terminator", model.ErrInterrupted)

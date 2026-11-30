@@ -260,12 +260,10 @@ func decodeResponse(ctx context.Context, stream *streamhttp.Reader, onText, onRe
 }
 
 func responseError(code, message string) error {
-	if streamhttp.IsContextOverflow(code, message) {
-		return model.ErrContextOverflow
+	if err := streamhttp.ClassifyProviderError(code, message); err != nil {
+		return err
 	}
 	switch code {
-	case "rate_limit_exceeded", "usage_limit_reached", "insufficient_quota":
-		return model.ErrRateLimit
 	case "invalid_api_key", "invalid_token":
 		return model.ErrAuthentication
 	default:

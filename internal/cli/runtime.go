@@ -213,6 +213,7 @@ func (r invocation) printConfig() error {
 		{"hideThinkingBlock", s.HideThinkingBlock}, {"wheelLines", s.WheelLines}, {"scrollbar", s.Scrollbar}, {"editorPadding", s.EditorPadding}, {"outputPadding", s.OutputPadding}, {"autocompleteItems", s.AutocompleteItems}, {"modelThinkingLevels", s.ModelThinkingLevels},
 		{"model", modelName}, {"stream", s.Stream}, {"logLevel", s.LogLevel}, {"outputTokens", outputTokens},
 		{"limits.turns", s.MaxTurns}, {"limits.toolCalls", s.MaxToolCalls}, {"limits.outputBytes", s.MaxOutputBytes}, {"limits.seconds", int(s.Timeout.Seconds())},
+		{"httpIdleTimeoutMs", s.HTTPIdleTimeout.Milliseconds()}, {"retry.enabled", s.RetryEnabled}, {"retry.maxRetries", s.MaxRetries}, {"retry.baseDelayMs", s.RetryBaseDelay.Milliseconds()},
 		{"permissions.write", s.Write}, {"permissions.overwrite", s.Overwrite}, {"permissions.bash", s.Bash},
 		{"appendInstructions", fmt.Sprintf("%d entries", len(s.AppendInstructions))},
 	}
@@ -378,13 +379,15 @@ func errorCategory(err error) string {
 		return "timeout"
 	case errors.Is(err, model.ErrAuthentication):
 		return "authentication"
-	case errors.Is(err, model.ErrRateLimit):
+	case errors.Is(err, model.ErrRateLimit), errors.Is(err, model.ErrQuota):
 		return "rate_limit"
+	case errors.Is(err, model.ErrModelIdleTimeout):
+		return "timeout"
 	case errors.Is(err, model.ErrProtocol):
 		return "protocol"
 	case errors.Is(err, model.ErrInterrupted):
 		return "interrupted"
-	case errors.Is(err, model.ErrRemote):
+	case errors.Is(err, model.ErrRemote), errors.Is(err, model.ErrTransient):
 		return "provider"
 	case errors.Is(err, model.ErrOutputLimit), errors.Is(err, model.ErrContextOverflow), errors.Is(err, agent.ErrBudget), errors.Is(err, session.ErrContextBudget):
 		return "budget"
