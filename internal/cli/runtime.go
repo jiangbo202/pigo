@@ -17,6 +17,7 @@ import (
 	"github.com/jiangbo202/pigo/internal/model"
 	"github.com/jiangbo202/pigo/internal/model/chatgpt"
 	"github.com/jiangbo202/pigo/internal/session"
+	"github.com/jiangbo202/pigo/internal/tools"
 )
 
 func (a App) loadSettings(dir string, workspace config.Workspace) (config.Settings, error) {
@@ -263,10 +264,7 @@ func (r invocation) runSecrets(key, variable string, credentials map[string]stri
 	return values
 }
 
-func (r invocation) approval(ask approval) approval {
-	if ask == nil {
-		return nil
-	}
+func (r invocation) approval(ask approval, registry *tools.Registry) approval {
 	return func(ctx context.Context, call model.ToolCall, preview string) (bool, error) {
 		switch call.Name {
 		case "edit":
@@ -279,9 +277,18 @@ func (r invocation) approval(ask approval) approval {
 				return true, nil
 			}
 		case "bash":
+			if registry.BashApprovalRequired(call.Arguments) {
+				if ask == nil {
+					return false, nil
+				}
+				return ask(ctx, call, preview)
+			}
 			if r.settings.Bash {
 				return true, nil
 			}
+		}
+		if ask == nil {
+			return true, nil
 		}
 		return ask(ctx, call, preview)
 	}
@@ -379,7 +386,7 @@ func errorCategory(err error) string {
 		return "interrupted"
 	case errors.Is(err, model.ErrRemote):
 		return "provider"
-	case errors.Is(err, model.ErrOutputLimit), errors.Is(err, agent.ErrBudget), errors.Is(err, session.ErrContextBudget):
+	case errors.Is(err, model.ErrOutputLimit), errors.Is(err, model.ErrContextOverflow), errors.Is(err, agent.ErrBudget), errors.Is(err, session.ErrContextBudget):
 		return "budget"
 	case errors.Is(err, io.ErrClosedPipe):
 		return "output"

@@ -31,7 +31,8 @@ type event struct {
 		Partial string `json:"partial_json"`
 		Stop    string `json:"stop_reason"`
 	} `json:"delta"`
-	Usage *usage `json:"usage"`
+	Usage *usage          `json:"usage"`
+	Error json.RawMessage `json:"error"`
 }
 
 type streamState struct {
@@ -66,6 +67,9 @@ func decode(r io.Reader, onText func(string) error) (model.Result, error) {
 		case "ping":
 			continue
 		case "error":
+			if streamhttp.ContextOverflowError(e.Error) {
+				return model.Result{}, model.ErrContextOverflow
+			}
 			return model.Result{}, fmt.Errorf("%w: Messages stream reported an error", model.ErrRemote)
 		case "message_start":
 			if state.started || e.Message == nil || e.Message.Role != model.Assistant {
@@ -213,8 +217,10 @@ func (s *streamState) finish() (model.Result, error) {
 			return model.Result{}, protocol("Messages ended without tool calls")
 		}
 		result.Stop = model.StopTools
-	case "max_tokens", "model_context_window_exceeded":
+	case "max_tokens":
 		return model.Result{}, model.ErrOutputLimit
+	case "model_context_window_exceeded":
+		return model.Result{}, model.ErrContextOverflow
 	case "refusal", "content_filter":
 		return model.Result{}, model.ErrFiltered
 	default:

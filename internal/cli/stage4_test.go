@@ -141,7 +141,7 @@ func TestModelTurnLimit(t *testing.T) {
 			})
 			var out, diag bytes.Buffer
 			app := stage4App(t, client, "", &out, &diag)
-			code := app.Run(t.Context(), []string{"--agent-dir", dir, "--no-session", "--allow-bash", "-p", "verify build"})
+			code := app.Run(t.Context(), []string{"--agent-dir", dir, "--no-session", "-p", "verify build"})
 			if turns != tc.wantTurns {
 				t.Fatalf("model turns = %d, want %d, stderr = %q", turns, tc.wantTurns, diag.String())
 			}
@@ -151,6 +151,80 @@ func TestModelTurnLimit(t *testing.T) {
 				}
 			} else if code != exitOK || out.String() != "build confirmed\n" || !strings.Contains(diag.String(), "bash: ok (exit 0)") {
 				t.Fatalf("exit = %d, stdout = %q, stderr = %q", code, out.String(), diag.String())
+			}
+		})
+	}
+}
+
+func TestContextOverflowContinuesWithoutReplayingTools(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		failAgain  bool
+		streamText bool
+		wantCode   int
+		wantRetry  bool
+	}{
+		{name: "success", wantCode: exitOK, wantRetry: true},
+		{name: "bounded retry", failAgain: true, wantCode: exitRun, wantRetry: true},
+		{name: "no retry after visible output", streamText: true, wantCode: exitRun},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Chdir(t.TempDir())
+			dir := t.TempDir()
+			var out, diag bytes.Buffer
+			var attempts, summaries int
+			const older = "OLDER HISTORY"
+			client := modeClient(func(_ context.Context, req model.Request, onText func(string) error) (model.Result, error) {
+				if len(req.Tools) == 0 {
+					summaries++
+					if !strings.Contains(contextText(req), older) || strings.Contains(contextText(req), "CURRENT TASK") {
+						t.Fatalf("unexpected summary input: %s", contextText(req))
+					}
+					return model.Result{Stop: model.StopCompleted, Message: model.Message{Role: model.Assistant, Blocks: []model.Block{{Value: "prior work summarized"}}}}, nil
+				}
+				last := req.Messages[len(req.Messages)-1]
+				if last.Outcome != nil {
+					attempts++
+					if last.Outcome.ID != "write_marker" || last.Outcome.Status != model.ToolOK {
+						t.Fatalf("missing prior tool result: %+v", last.Outcome)
+					}
+					if attempts == 1 {
+						if tc.streamText {
+							if err := onText("visible partial text"); err != nil {
+								return model.Result{}, err
+							}
+						}
+						return model.Result{}, model.ErrContextOverflow
+					}
+					if text := contextText(req); !strings.Contains(text, "prior work summarized") || strings.Contains(text, older) || !strings.Contains(text, "CURRENT TASK") {
+						t.Fatalf("retry received wrong context: %s", text)
+					}
+					if tc.failAgain {
+						return model.Result{}, model.ErrContextOverflow
+					}
+					return textReply("continued after compaction", onText)
+				}
+				if last.Blocks[0].Value == older {
+					return textReply(strings.Repeat("detail ", 100), onText)
+				}
+				call := model.ToolCall{ID: "write_marker", Name: "bash", Arguments: json.RawMessage(`{"command":"printf x >> marker"}`)}
+				return model.Result{Stop: model.StopTools, Message: model.Message{Role: model.Assistant, Blocks: []model.Block{{Call: &call}}}}, nil
+			})
+			app := stage4App(t, client, "", &out, &diag)
+			if code := app.Run(t.Context(), []string{"--agent-dir", dir, "-p", older}); code != exitOK {
+				t.Fatalf("initial exit = %d, stderr = %s", code, &diag)
+			}
+			out.Reset()
+			diag.Reset()
+			code := app.Run(t.Context(), []string{"--agent-dir", dir, "--continue", "-p", "CURRENT TASK"})
+			if code != tc.wantCode || (tc.wantRetry && (summaries != 1 || attempts != 2)) || (!tc.wantRetry && (summaries != 0 || attempts != 1)) {
+				t.Fatalf("exit = %d, summaries = %d, attempts = %d, stderr = %s", code, summaries, attempts, &diag)
+			}
+			if tc.wantCode == exitOK && out.String() != "continued after compaction\n" {
+				t.Fatalf("stdout = %q", out.String())
+			}
+			if result, err := os.ReadFile("marker"); err != nil || string(result) != "x" {
+				t.Fatalf("tool should have run exactly once, marker = %q, err = %v", result, err)
 			}
 		})
 	}

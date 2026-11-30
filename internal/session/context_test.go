@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jiangbo202/pigo/internal/agent"
 	"github.com/jiangbo202/pigo/internal/model"
 )
 
@@ -37,6 +38,76 @@ func TestExactContextBudget(t *testing.T) {
 		return
 	}
 	t.Fatal("test could not set a window at the exact estimate")
+}
+
+func TestCompactionDuringFirstRunKeepsCompleteToolBatch(t *testing.T) {
+	dir := t.TempDir()
+	j, err := Create(dir, t.TempDir())
+	must(t, err)
+	defer j.Close()
+	s := Service{Journal: j}
+	must(t, s.Begin("original task", j.Header.Workspace))
+	addBatch := func(usage *model.Usage, ids ...string) []string {
+		t.Helper()
+		msg := model.Message{Role: model.Assistant}
+		var results []string
+		for _, id := range ids {
+			msg.Blocks = append(msg.Blocks, model.Block{Call: &model.ToolCall{ID: id, Name: "read", Arguments: []byte(`{"path":"fixture"}`)}})
+		}
+		must(t, s.Observe(t.Context(), agent.Event{Type: agent.TurnFinished, Message: &msg, Usage: usage}))
+		for _, id := range ids {
+			outcome := model.Outcome{ID: id, Name: "read", Status: model.ToolOK, Output: id + strings.Repeat("x", 150)}
+			must(t, s.Observe(t.Context(), agent.Event{Type: agent.ToolStarted, ToolCallID: id, ToolName: "read"}))
+			must(t, s.Observe(t.Context(), agent.Event{Type: agent.ToolFinished, ToolCallID: id, ToolName: "read", Outcome: &outcome}))
+			results = append(results, j.head)
+		}
+		return results
+	}
+	old := addBatch(nil, "older-a", "older-b")
+	addBatch(&model.Usage{InputTokens: 460, OutputTokens: 70, TotalTokens: 530}, "newer-a", "newer-b")
+	if j.validCompaction(&Compaction{Version: 2, From: j.chain()[0].ID, Through: old[0], Model: "fake/model", Text: "summary"}) {
+		t.Fatal("accepted a cut within a tool batch")
+	}
+	var summaries int
+	client := fakeClient(func(_ context.Context, req model.Request) (model.Result, error) {
+		summaries++
+		data := transcript(req.Messages)
+		if !strings.Contains(data, "original task") || !strings.Contains(data, "older-b") || strings.Contains(data, "newer-a") {
+			t.Fatalf("wrong summary input: %s", data)
+		}
+		return assistant("Task and earlier tool findings"), nil
+	})
+	c := Context{Window: 600, ModelName: "fake/model", Selection: model.Selection{Client: client}, Service: s}
+	req := model.Request{ModelID: "fake", OutputTokens: 40}
+	raw := req
+	raw.Messages = j.Messages()
+	if Estimate(raw) >= c.budget(req.OutputTokens) {
+		t.Fatal("fixture must exceed the budget only when provider usage is used")
+	}
+	prepared, err := c.Prepare(t.Context(), req)
+	must(t, err)
+	if summaries != 1 || j.nodes[j.head].Compaction.Through != old[1] || len(prepared.Messages) != 4 {
+		t.Fatalf("expected a summary and the complete newest tool batch: %+v", prepared.Messages)
+	}
+	latest := prepared.Messages[1:]
+	if len(latest[0].Blocks) != 2 || latest[1].Outcome.ID != "newer-a" || latest[2].Outcome.ID != "newer-b" {
+		t.Fatalf("latest batch is incomplete: %+v", latest)
+	}
+	expected := transcript(prepared.Messages)
+	answer := assistant("done").Message
+	must(t, s.Observe(t.Context(), agent.Event{Type: agent.TurnFinished, Message: &answer}))
+	must(t, s.Observe(t.Context(), agent.Event{Type: agent.RunFinished, Status: agent.Succeeded}))
+	id := j.Header.ID
+	must(t, j.Close())
+	reopened, err := Open(dir, id)
+	must(t, err)
+	defer reopened.Close()
+	if got := transcript(reopened.Messages()); !strings.HasPrefix(got, expected) || strings.Contains(got, "older-a") {
+		t.Fatalf("wrong context after reopen: %s", got)
+	}
+	if !strings.Contains(transcript(project(reopened.ConversationRecords(), nil)), "older-a") {
+		t.Fatal("original tool result missing from conversation history")
+	}
 }
 
 func TestAutomaticCompactionRetainsHistoryAndRejectsLongSummary(t *testing.T) {

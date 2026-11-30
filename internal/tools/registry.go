@@ -147,9 +147,28 @@ type Action struct {
 }
 
 type Registry struct {
-	root    *os.Root
-	policy  Policy
-	entries []entry
+	root                 *os.Root
+	policy               Policy
+	entries              []entry
+	bashApprovalPatterns []*regexp.Regexp
+}
+
+func (r *Registry) AddBashApprovalPatterns(patterns []*regexp.Regexp) {
+	r.bashApprovalPatterns = append(r.bashApprovalPatterns, patterns...)
+}
+
+func (r *Registry) BashApprovalRequired(arguments json.RawMessage) bool {
+	if len(r.bashApprovalPatterns) == 0 {
+		return false
+	}
+	var args struct{ Command string }
+	_ = json.Unmarshal(arguments, &args) // The built-in tool has already validated the arguments.
+	for _, pattern := range r.bashApprovalPatterns {
+		if pattern.MatchString(args.Command) {
+			return true
+		}
+	}
+	return false
 }
 
 const (

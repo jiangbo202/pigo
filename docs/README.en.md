@@ -18,7 +18,7 @@ If you have Go, you can also use `go install`. [Install with Go or build from so
 - **Resumable sessions.** Use `/resume` to continue and `/tree` to browse branches. Pigo supports context compaction and JSONL or HTML export.
 - **Models and integrations.** Connect to hosted providers or compatible local endpoints. Integrate through the CLI, stdio RPC, or the Go SDK.
 
-In interactive mode, Pigo asks for approval before file edits or model-requested shell commands that you have not already authorized. [Usage and common commands (Chinese)](usage.md)
+The Pigo CLI allows model-requested Bash commands by default. In interactive mode, built-in file editing tools ask for approval according to their own settings. [Usage and common commands (Chinese)](usage.md)
 
 ## Extensions
 

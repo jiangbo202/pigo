@@ -17,7 +17,7 @@ func TestSettingsPrecedence(t *testing.T) {
 	}
 	userFile := filepath.Join(user, "settings.json")
 	projectFile := filepath.Join(root, ".pigo", "settings.json")
-	writeInstruction(t, userFile, `{"model":"user/model","stream":true,"limits":{"turns":6,"toolCalls":12},"permissions":{"write":true},"appendInstructions":["abc"]}`, 0600)
+	writeInstruction(t, userFile, `{"model":"user/model","stream":true,"limits":{"turns":6,"toolCalls":12},"permissions":{"write":true,"bash":false},"appendInstructions":["abc"]}`, 0600)
 	writeInstruction(t, projectFile, `{"model":"project/model","stream":false,"limits":{"turns":3},"permissions":{"bash":true,"write":false},"appendInstructions":[],"unknownKey":true}`, 0600)
 	w, err := FindWorkspace(cwd)
 	if err != nil {

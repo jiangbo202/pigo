@@ -62,7 +62,11 @@ func OpenEmbedded(o EmbedOptions) (*Embedded, error) {
 	}
 	r.settings.Write = r.settings.Write || o.AllowWrite
 	r.settings.Overwrite = r.settings.Overwrite || o.AllowOverwrite
-	r.settings.Bash = r.settings.Bash || o.AllowBash
+	// The CLI default does not grant shell access to embedded callers.
+	r.settings.Bash = o.AllowBash || (r.settings.Bash && r.settings.Sources["permissions.bash"] != "")
+	if o.AllowBash {
+		r.settings.Sources["permissions.bash"] = "SDK"
+	}
 	if r.settings.Overwrite && !r.settings.Write {
 		return nil, errors.New("overwrite requires write permission")
 	}

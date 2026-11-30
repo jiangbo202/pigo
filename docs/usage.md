@@ -14,9 +14,13 @@
 | 浏览分支或手动压缩旧历史 | 使用 `/tree` 或 `/compact` |
 | 配置本地模型或查看设置来源 | 运行 `pigo model add --help` 或 `pigo config show` |
 
-交互中，未预先授权的文件修改和模型 Shell 调用需要确认。已有会话按工作目录保存在 `~/.pigo/agent/sessions/`。要临时运行，可加 `--no-session`。
+Pigo CLI 默认直接执行模型请求的 Bash 命令。用 `pigo --allow-bash=false` 启动可恢复逐次确认，或在用户级 `settings.json` 中设置 `"permissions": {"bash": false}`。无审批界面时，这项设置会禁用模型的 Bash 工具。若只想审批特定命令，可以安装 [Bash 审批示例](extensions.md#bash-审批示例)。内置文件修改工具有各自的审批设置。Go SDK 仍通过 `AllowBash` 或用户设置启用 Bash。
+
+已有会话按工作目录保存在 `~/.pigo/agent/sessions/`。要临时运行，可加 `--no-session`。
 
 每次任务默认没有固定的模型请求轮数上限，`pigo --show-config` 中的 `limits.turns = 0` 表示使用这个默认值。需要限制轮数时，可在 `settings.json` 的 `limits` 对象中把 `turns` 设为 1 到 64 之间的整数。任务时长、工具调用次数和输出大小各有独立上限。
+
+自动压缩在每次模型请求前检查上下文。任务内已有供应商用量时，Pigo 用该用量加上后续消息的估算值。接近上限时，Pigo 可以把当前任务较早的完整工具调用批次压成摘要，保留最近的调用及结果。历史仍可从会话记录查看。供应商明确报告上下文溢出且本次请求尚未输出内容时，Pigo 会尝试压缩并重试一次。可在 `/settings` 中调整自动压缩，或用 `/compact` 手动压缩。
 
 ## 从脚本和程序调用
 

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -219,6 +220,82 @@ func TestRPCApprovalResumeAndCancellation(t *testing.T) {
 	}
 	if _, err := os.Stat("disconnect.txt"); !os.IsNotExist(err) {
 		t.Fatal("disconnected mutation ran")
+	}
+}
+
+func TestBashApprovalPackage(t *testing.T) {
+	example, err := filepath.Abs("../../examples/bash-approval")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(t.TempDir())
+	dir := t.TempDir()
+	var out, diag bytes.Buffer
+	app := stage4App(t, modeClient(func(_ context.Context, req model.Request, onText func(string) error) (model.Result, error) {
+		last := req.Messages[len(req.Messages)-1]
+		if last.Outcome != nil {
+			return textReply(string(last.Outcome.Status), onText)
+		}
+		command := last.Blocks[0].Value
+		call := &model.ToolCall{ID: "bash_1", Name: "bash", Arguments: json.RawMessage(fmt.Sprintf(`{"command":%q}`, command))}
+		return model.Result{Stop: model.StopTools, Message: model.Message{Role: model.Assistant, Blocks: []model.Block{{Call: call}}}}, nil
+	}), "", &out, &diag)
+	if code := app.Run(t.Context(), []string{"--agent-dir", dir, "package", "install", example}); code != exitOK {
+		t.Fatalf("install exit = %d, diagnostics = %s", code, &diag)
+	}
+
+	checkFile := func(file string, exists bool) {
+		t.Helper()
+		if _, err := os.Stat(file); (exists && err != nil) || (!exists && !os.IsNotExist(err)) {
+			t.Fatalf("stat %s = %v, want exists %v", file, err, exists)
+		}
+	}
+	for _, tc := range []struct {
+		command string
+		want    string
+		flags   []string
+	}{
+		{command: "printf ok > ordinary", want: "ok\n"},
+		{command: "printf ok > gated # sudo", want: "denied\n"},
+		{command: "printf ok > disabled", want: "denied\n", flags: []string{"--allow-bash=false"}},
+	} {
+		out.Reset()
+		args := append([]string{"--agent-dir", dir, "--no-session", "-p", tc.command}, tc.flags...)
+		if code := app.Run(t.Context(), args); code != exitOK || out.String() != tc.want {
+			t.Fatalf("command %q: exit = %d, output = %q, diagnostics = %s", tc.command, code, out.String(), &diag)
+		}
+	}
+	checkFile("ordinary", true)
+	checkFile("gated", false)
+	checkFile("disabled", false)
+
+	p := newPeer(t, app, "--agent-dir", dir)
+	p.write(1, "initialize", map[string]int{"protocol_version": 1})
+	p.response(1)
+	for _, tc := range []struct {
+		id     int
+		file   string
+		method string
+	}{
+		{id: 2, file: "allowed", method: "tool/approve"},
+		{id: 4, file: "declined", method: "tool/deny"},
+	} {
+		command := "printf ok > " + tc.file + " # sudo"
+		p.write(tc.id, "prompt", map[string]string{"text": command})
+		p.response(tc.id)
+		wait := p.notification("tool/confirmation")
+		if !strings.Contains(wait["preview"].(string), command) {
+			t.Fatalf("missing command preview: %+v", wait)
+		}
+		checkFile(tc.file, false)
+		p.write(tc.id+1, tc.method, map[string]string{"approval_id": wait["approval_id"].(string)})
+		if response := p.response(tc.id + 1); response["result"] == nil {
+			t.Fatalf("confirmation reply failed: %+v", response)
+		}
+		if end := p.terminal(); end["status"] != "succeeded" {
+			t.Fatalf("terminal: %+v", end)
+		}
+		checkFile(tc.file, tc.method == "tool/approve")
 	}
 }
 

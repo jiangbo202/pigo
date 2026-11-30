@@ -1,0 +1,7 @@
+{
+  "id": "bash-approval",
+  "version": "1.0.0",
+  "files": {
+    "extensions/bash-approval/extension.json": "fb381b15d9cf26a4118a8b144167f14e003ab460f35073183d3761ab2f630de6"
+  }
+}

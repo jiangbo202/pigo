@@ -72,7 +72,7 @@ func (a App) bindCommand(flags *pflag.FlagSet, agentDir, sessionDir *string, pac
 	fast := flags.Bool("fast", false, "enable priority processing on supported models")
 	allowWrite := flags.Bool("allow-write", false, "allow targeted edits and new files")
 	allowOverwrite := flags.Bool("allow-overwrite", false, "allow replacing entire files with --allow-write")
-	allowBash := flags.Bool("allow-bash", false, "allow model-requested shell commands")
+	allowBash := flags.Bool("allow-bash", true, "allow model-requested Bash commands without routine confirmation")
 	var sf sessionFlags
 	sf.register(flags)
 	var rf resourceFlags
@@ -417,7 +417,7 @@ func (r *invocation) runPromptWithAttachments(ctx context.Context, active **sess
 			return failRun(err)
 		}
 		toolSet = registry.Definitions()
-	} else if r.settings.Write || r.settings.Bash {
+	} else if r.settings.Write || (r.settings.Bash && r.settings.Sources["permissions.bash"] != "") {
 		return a.fail(exitUsage, errors.New("selected model does not support tool calls"))
 	}
 	var names []string
@@ -558,8 +558,9 @@ func (r *invocation) runPromptWithAttachments(ctx context.Context, active **sess
 	runner := agent.Runner{
 		Model: redactingClient{Client: selection.Client, secrets: secrets}, Key: key, Tools: registry,
 		Limits:             agent.Limits{Turns: r.settings.MaxTurns, Calls: r.settings.MaxToolCalls, OutputBytes: r.settings.MaxOutputBytes, Duration: r.settings.Timeout},
-		Approve:            r.approval(approve),
+		Approve:            r.approval(approve, registry),
 		PrepareTurn:        lifecycle.Prepare,
+		RecoverOverflow:    lifecycle.RecoverOverflow,
 		Steering:           r.steering,
 		SteeringOneAtATime: r.settings.SteeringMode == "one-at-a-time",
 		PollSteering:       r.pollSteering(),

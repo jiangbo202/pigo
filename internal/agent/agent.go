@@ -72,6 +72,7 @@ type Runner struct {
 	Limits             Limits
 	Observe            Observer
 	PrepareTurn        func(context.Context, model.Request) (model.Request, error)
+	RecoverOverflow    func(context.Context, model.Request, model.Request) (model.Request, error)
 	Steering           <-chan string
 	SteeringOneAtATime bool
 	PollSteering       func() []string
@@ -118,6 +119,7 @@ func (r Runner) Run(parent context.Context, sessionID string, request model.Requ
 
 	request.Messages = append([]model.Message(nil), request.Messages...)
 	seen := make(map[string]bool)
+	retriedOverflow := false
 	remaining := r.Limits.OutputBytes
 	consume := func(size int) error {
 		if size > remaining {
@@ -169,19 +171,7 @@ func (r Runner) Run(parent context.Context, sessionID string, request model.Requ
 			}
 		}
 		streamed := 0
-		if onReasoning := input.OnReasoning; onReasoning != nil {
-			input.OnReasoning = func(value string) error {
-				if err := ctx.Err(); err != nil {
-					return err
-				}
-				if err := consume(len(value)); err != nil {
-					return err
-				}
-				streamed += len(value)
-				return onReasoning(value)
-			}
-		}
-		response, err := r.Model.Stream(ctx, r.Key, input, func(text string) error {
+		forward := func(text string, send func(string) error) error {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
@@ -189,8 +179,27 @@ func (r Runner) Run(parent context.Context, sessionID string, request model.Requ
 				return err
 			}
 			streamed += len(text)
-			return emit(ctx, Event{Type: TextDelta, TurnID: turnID, Text: text})
-		})
+			return send(text)
+		}
+		stream := func(input model.Request) (model.Result, error) {
+			if onReasoning := input.OnReasoning; onReasoning != nil {
+				input.OnReasoning = func(value string) error { return forward(value, onReasoning) }
+			}
+			return r.Model.Stream(ctx, r.Key, input, func(text string) error {
+				return forward(text, func(value string) error {
+					return emit(ctx, Event{Type: TextDelta, TurnID: turnID, Text: value})
+				})
+			})
+		}
+		response, err := stream(input)
+		if ctx.Err() == nil && streamed == 0 && !retriedOverflow && r.RecoverOverflow != nil && errors.Is(err, model.ErrContextOverflow) {
+			retriedOverflow = true
+			retry, recoveryErr := r.RecoverOverflow(ctx, request, input)
+			if recoveryErr != nil {
+				return model.Result{}, errors.Join(err, recoveryErr)
+			}
+			response, err = stream(retry)
+		}
 		if ctx.Err() != nil {
 			return model.Result{}, ctx.Err()
 		}
@@ -245,7 +254,7 @@ func (r Runner) Run(parent context.Context, sessionID string, request model.Requ
 				}
 				if !approved {
 					action.Apply = nil
-					result = model.Outcome{Status: model.ToolDenied, Output: "tool operation was declined by the user"}
+					result = model.Outcome{Status: model.ToolDenied, Output: "tool operation was not approved"}
 				}
 			}
 			if action.Apply != nil {

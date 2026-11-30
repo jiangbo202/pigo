@@ -169,6 +169,7 @@ type responseEvent struct {
 	Type     string         `json:"type"`
 	Delta    string         `json:"delta"`
 	Code     string         `json:"code"`
+	Message  string         `json:"message"`
 	Response *responseFinal `json:"response"`
 }
 
@@ -193,7 +194,8 @@ type responseFinal struct {
 		} `json:"input_tokens_details"`
 	} `json:"usage"`
 	Error struct {
-		Code string `json:"code"`
+		Code    string `json:"code"`
+		Message string `json:"message"`
 	} `json:"error"`
 	Incomplete struct {
 		Reason string `json:"reason"`
@@ -247,17 +249,20 @@ func decodeResponse(ctx context.Context, stream *streamhttp.Reader, onText, onRe
 			}
 			return model.Result{}, model.ErrInterrupted
 		case "error":
-			return model.Result{}, responseError(event.Code)
+			return model.Result{}, responseError(event.Code, event.Message)
 		case "response.failed":
 			if event.Response == nil {
 				return model.Result{}, model.ErrRemote
 			}
-			return model.Result{}, responseError(event.Response.Error.Code)
+			return model.Result{}, responseError(event.Response.Error.Code, event.Response.Error.Message)
 		}
 	}
 }
 
-func responseError(code string) error {
+func responseError(code, message string) error {
+	if streamhttp.IsContextOverflow(code, message) {
+		return model.ErrContextOverflow
+	}
 	switch code {
 	case "rate_limit_exceeded", "usage_limit_reached", "insufficient_quota":
 		return model.ErrRateLimit

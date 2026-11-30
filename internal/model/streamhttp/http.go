@@ -5,9 +5,9 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/jiangbo202/pigo/internal/model"
 	"io"
 	"mime"
 	"net"
@@ -15,6 +15,8 @@ import (
 	"strconv"
 	"syscall"
 	"time"
+
+	"github.com/jiangbo202/pigo/internal/model"
 )
 
 const maxAttempts = 3
@@ -79,10 +81,15 @@ func Send(ctx context.Context, client *http.Client, endpoint string, headers htt
 			return nil, fmt.Errorf("%w: expected text/event-stream", model.ErrProtocol)
 		}
 
-		// HTTP error bodies can contain credentials or unbounded remote text.
-		// Close without reading and report the status only.
-		resp.Body.Close()
 		failure := httpError(status)
+		// Inspect only a bounded structured error and never surface provider text.
+		if status == http.StatusBadRequest || status == http.StatusRequestEntityTooLarge || status == http.StatusUnprocessableEntity {
+			var payload struct{ Error json.RawMessage }
+			if json.NewDecoder(io.LimitReader(resp.Body, 32<<10)).Decode(&payload) == nil && ContextOverflowError(payload.Error) {
+				failure = fmt.Errorf("%w (HTTP %d)", model.ErrContextOverflow, status)
+			}
+		}
+		resp.Body.Close()
 		if attempt == maxAttempts || !retryable(status) {
 			return nil, failure
 		}

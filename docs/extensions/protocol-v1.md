@@ -6,6 +6,10 @@
 
 在 `extension.json` 中用 `protocolMin` 和 `protocolMax` 声明支持的协议范围。Pigo 当前使用 v1。工具的 `permission` 支持 `read`、`write` 或 `bash`，宿主在调度前检查权限。`fields` 支持 `string`、`integer` 和 `boolean`。字符串的 `max` 是字符上限。整数必须提供 `max`，有效范围是 `1` 到 `max`。
 
+## Bash 审批清单
+
+仅提供 Bash 审批规则的扩展省略 `entry` 和 `tools`，改用 `bashApprovalPatterns` 声明 1 到 32 条 Go 正则表达式。Pigo 直接加载这些规则，无需运行子进程。任何已授权规则匹配内置 `bash` 工具的 `command` 文本时，Pigo 在执行前请求确认。无确认接口时，Pigo 拒绝该调用。规则只适用于模型调用内置 `bash` 工具，用户直接输入的 `!` 命令沿用直接执行方式。
+
 ## JSONL 请求和响应
 
 Pigo 向扩展的标准输入写入请求，从标准输出读取响应。每行一个 JSON 对象，响应带上与请求相同的整数 `id`。标准输出留给协议消息。

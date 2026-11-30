@@ -303,6 +303,9 @@ func (r invocation) addResources(ctx context.Context, registry *tools.Registry) 
 			if ctx.Err() != nil {
 				return "", ctx.Err()
 			}
+			if errors.Is(err, extensions.ErrBashApproval) {
+				return "", err
+			}
 			r.notices([]string{err.Error() + "; extension skipped"})
 		}
 	}
@@ -319,6 +322,9 @@ func (r invocation) registerExtension(ctx context.Context, registry *tools.Regis
 	}
 	if r.settings.LogLevel == "debug" {
 		var names []string
+		if len(e.BashApprovalPatterns) != 0 {
+			names = append(names, "bash approval")
+		}
 		for _, tool := range e.Tools {
 			names = append(names, tool.Name+"("+string(tool.Permission)+")")
 		}

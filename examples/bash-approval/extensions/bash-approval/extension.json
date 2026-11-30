@@ -1,0 +1,10 @@
+{
+  "id": "bash-approval",
+  "version": "1.0.0",
+  "protocolMin": 1,
+  "protocolMax": 1,
+  "bashApprovalPatterns": [
+    "\\bsudo\\b",
+    "\\brm[[:space:]]+(-[[:alpha:]]*[rR][[:alpha:]]*|--recursive)\\b"
+  ]
+}

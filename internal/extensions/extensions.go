@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"regexp"
 	"strings"
 	"syscall"
 	"time"
@@ -21,19 +22,23 @@ import (
 const Version = 1
 const maxFrame = 128 << 10
 
+var ErrBashApproval = errors.New("invalid Bash approval extension")
+
 type Manifest struct {
-	ID          string                `json:"id"`
-	Version     string                `json:"version"`
-	ProtocolMin int                   `json:"protocolMin"`
-	ProtocolMax int                   `json:"protocolMax"`
-	Entry       string                `json:"entry"`
-	Tools       []tools.ExtensionTool `json:"tools"`
+	ID                   string                `json:"id"`
+	Version              string                `json:"version"`
+	ProtocolMin          int                   `json:"protocolMin"`
+	ProtocolMax          int                   `json:"protocolMax"`
+	Entry                string                `json:"entry"`
+	Tools                []tools.ExtensionTool `json:"tools"`
+	BashApprovalPatterns []string              `json:"bashApprovalPatterns,omitempty"`
 }
 
 type Extension struct {
 	Manifest
-	Item       resources.Item
-	Executable string
+	Item                 resources.Item
+	Executable           string
+	bashApprovalPatterns []*regexp.Regexp
 }
 
 func Load(item resources.Item) (Extension, error) {
@@ -42,11 +47,28 @@ func Load(item resources.Item) (Extension, error) {
 	if err != nil {
 		return Extension{}, err
 	}
-	if err := json.Unmarshal(data, &m); err != nil || m.ID != item.Name || m.Version == "" || len(m.Version) > 48 || len(m.Tools) == 0 || len(m.Tools) > 32 {
+	if err := json.Unmarshal(data, &m); err != nil || m.ID != item.Name || m.Version == "" || len(m.Version) > 48 || len(m.Tools) > 32 {
 		return Extension{}, errors.New("invalid extension manifest")
 	}
 	if m.ProtocolMin > Version || m.ProtocolMax < Version || m.ProtocolMin < 1 {
 		return Extension{}, errors.New("extension host protocol version is incompatible")
+	}
+	if m.BashApprovalPatterns != nil {
+		if len(m.BashApprovalPatterns) == 0 || len(m.BashApprovalPatterns) > 32 || len(m.Tools) != 0 || m.Entry != "" {
+			return Extension{}, ErrBashApproval
+		}
+		var patterns []*regexp.Regexp
+		for index, pattern := range m.BashApprovalPatterns {
+			compiled, err := regexp.Compile(pattern)
+			if err != nil || pattern == "" {
+				return Extension{}, fmt.Errorf("%w: invalid regular expression at position %d", ErrBashApproval, index+1)
+			}
+			patterns = append(patterns, compiled)
+		}
+		return Extension{Manifest: m, Item: item, bashApprovalPatterns: patterns}, nil
+	}
+	if len(m.Tools) == 0 {
+		return Extension{}, errors.New("invalid extension manifest")
 	}
 	executable, err := item.Executable(m.Entry)
 	if err != nil {
@@ -56,6 +78,12 @@ func Load(item resources.Item) (Extension, error) {
 }
 
 func (e Extension) Probe(ctx context.Context) error {
+	if len(e.bashApprovalPatterns) != 0 {
+		if err := e.Item.VerifyCode(); err != nil {
+			return fmt.Errorf("%w: %w", ErrBashApproval, err)
+		}
+		return nil
+	}
 	conn, err := e.start(ctx)
 	if err != nil {
 		return err
@@ -69,6 +97,10 @@ func (e Extension) Probe(ctx context.Context) error {
 }
 
 func (e Extension) Register(r *tools.Registry) error {
+	if len(e.bashApprovalPatterns) != 0 {
+		r.AddBashApprovalPatterns(e.bashApprovalPatterns)
+		return nil
+	}
 	items := make([]tools.ExtensionTool, 0, len(e.Tools))
 	for _, entry := range e.Tools {
 		local := entry.Name

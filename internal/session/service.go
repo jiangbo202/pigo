@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -191,7 +192,7 @@ func (s Service) cleanJSON(value any) any {
 }
 
 func (j *Journal) validCompaction(c *Compaction) bool {
-	if c == nil || c.Version != 1 || c.Text == "" || !strings.Contains(c.Model, "/") {
+	if c == nil || (c.Version != 1 && c.Version != 2) || c.Text == "" || !strings.Contains(c.Model, "/") {
 		return false
 	}
 	chain := j.chain()
@@ -200,15 +201,40 @@ func (j *Journal) validCompaction(c *Compaction) bool {
 		if first == -1 && rec.Kind == User {
 			first = i
 		}
-		if rec.ID == c.Through && rec.Kind == End {
+		if rec.ID == c.Through {
 			through = i
 		}
 	}
 	if first == -1 || first >= through || c.From != chain[first].ID {
 		return false
 	}
+	if c.Version == 1 && chain[through].Kind != End || c.Version == 2 && !slices.Contains(completedToolBatches(chain), through) {
+		return false
+	}
 	_, previous := latestSummary(chain)
 	return previous < through
+}
+
+func completedToolBatches(chain []Record) []int {
+	var ends []int
+	pending := 0
+	for i, rec := range chain {
+		switch rec.Kind {
+		case Assistant:
+			pending = 0
+			for _, block := range rec.Message.Blocks {
+				if block.Call != nil {
+					pending++
+				}
+			}
+		case ToolResult:
+			pending--
+			if pending == 0 {
+				ends = append(ends, i)
+			}
+		}
+	}
+	return ends
 }
 
 func latestSummary(chain []Record) (*Compaction, int) {
@@ -292,31 +318,29 @@ type Context struct {
 }
 
 func (c Context) Prepare(ctx context.Context, request model.Request) (model.Request, error) {
-	system := make([]model.Message, 0, 1)
-	for _, message := range request.Messages {
-		if message.Role == model.System {
-			system = append(system, message)
-		}
-	}
-	request.Messages = append(system, c.messagesForModel(c.Service.Journal.Messages())...)
+	system := systemMessages(request)
+	chain := c.Service.Journal.chain()
+	summary, through := latestSummary(chain)
+	request.Messages = append(system, c.messagesForModel(project(chain[through+1:], summary))...)
+	input := c.estimateContext(request, chain)
 	if !c.AdaptiveOutput {
-		if Estimate(request) <= c.budget(request.OutputTokens) {
+		if input <= c.budget(request.OutputTokens) {
 			return request, nil
 		}
-		return c.compact(ctx, request, system, false)
+		return c.compact(ctx, request, system, false, 0)
 	}
 
 	// Use the full model ceiling when space allows. Compact only when the
 	// current history leaves less than a modest working budget for the reply.
 	ceiling := request.OutputTokens
-	room := c.budget(0) - Estimate(request)
+	room := c.budget(0) - input
 	reserve := c.adaptiveReserve(ceiling)
 	if room >= reserve {
 		request.OutputTokens = min(ceiling, room)
 		return request, nil
 	}
 	request.OutputTokens = reserve
-	prepared, err := c.compact(ctx, request, system, false)
+	prepared, err := c.compact(ctx, request, system, false, 0)
 	if err != nil {
 		if room > 0 && errors.Is(err, ErrContextBudget) {
 			request.OutputTokens = min(ceiling, room)
@@ -326,6 +350,37 @@ func (c Context) Prepare(ctx context.Context, request model.Request) (model.Requ
 	}
 	prepared.OutputTokens = min(ceiling, c.budget(0)-Estimate(prepared))
 	return prepared, nil
+}
+
+func systemMessages(request model.Request) []model.Message {
+	system := make([]model.Message, 0, 1)
+	for _, message := range request.Messages {
+		if message.Role == model.System {
+			system = append(system, message)
+		}
+	}
+	return system
+}
+
+func (c Context) estimateContext(request model.Request, chain []Record) int {
+	for i := len(chain) - 1; i >= 0; i-- {
+		record := chain[i]
+		// Usage before compaction reflects the old projection. The user record
+		// also bounds reuse to a run with the same system prompt and tool set.
+		if record.Kind == Summary || record.Kind == User {
+			break
+		}
+		if record.Kind != Assistant || record.Usage == nil || record.Usage.InputTokens <= 0 {
+			continue
+		}
+		usage := record.Usage
+		total := max(usage.TotalTokens, usage.InputTokens+usage.OutputTokens)
+		request.Messages = nil
+		overhead := Estimate(request)
+		request.Messages = c.messagesForModel(project(chain[i+1:], nil))
+		return total + Estimate(request) - overhead
+	}
+	return Estimate(request)
 }
 
 func (c Context) messagesForModel(messages []model.Message) []model.Message {
@@ -354,8 +409,15 @@ func (c Context) Compact(ctx context.Context, request model.Request) error {
 	if c.AdaptiveOutput {
 		request.OutputTokens = c.adaptiveReserve(request.OutputTokens)
 	}
-	_, err := c.compact(ctx, request, request.Messages, true)
+	_, err := c.compact(ctx, request, systemMessages(request), true, 0)
 	return err
+}
+
+func (c Context) RecoverOverflow(ctx context.Context, request, rejected model.Request) (model.Request, error) {
+	if c.AdaptiveOutput {
+		request.OutputTokens = c.adaptiveReserve(request.OutputTokens)
+	}
+	return c.compact(ctx, request, systemMessages(request), false, Estimate(rejected)-1)
 }
 
 func (c Context) adaptiveReserve(ceiling int) int {
@@ -366,7 +428,7 @@ func (c Context) budget(output int) int {
 	return c.Window - output - max(8, c.Window/10)
 }
 
-func (c Context) compact(ctx context.Context, request model.Request, system []model.Message, manual bool) (model.Request, error) {
+func (c Context) compact(ctx context.Context, request model.Request, system []model.Message, manual bool, inputLimit int) (model.Request, error) {
 	if c.DisableAutoCompact && !manual {
 		return request, fmt.Errorf("%w: automatic compaction is disabled; run /compact or start a new session", ErrContextBudget)
 	}
@@ -391,24 +453,38 @@ func (c Context) compact(ctx context.Context, request model.Request, system []mo
 	if manual && len(ends) != 0 && ends[len(ends)-1] == lastComplete {
 		ends = ends[:len(ends)-1]
 	}
-	if len(ends) == 0 {
-		if manual {
-			return request, errors.New("no older complete history to compact")
-		}
-		return request, fmt.Errorf("%w: shorten the input or choose a larger model", ErrContextBudget)
+	if len(ends) == 0 && manual {
+		return request, errors.New("no older complete history to compact")
 	}
 	// Keep the last completed run whenever its raw history fits.
 	if !manual && len(ends) > 1 {
 		last := len(ends) - 1
 		ends[last], ends[last-1] = ends[last-1], ends[last]
 	}
-	for i := len(ends) - 1; i >= 0; i-- {
-		end := ends[i]
-		recent := project(chain[end+1:], nil)
+	slices.Reverse(ends)
+	if !manual {
+		batches := completedToolBatches(chain)
+		// Keep the newest complete tool batch with its assistant call. A cut
+		// after an earlier batch can retain progress even in a session's first run.
+		for _, end := range batches[:max(0, len(batches)-1)] {
+			if end > max(since, lastComplete) {
+				ends = append(ends, end)
+			}
+		}
+	}
+	budget := c.budget(request.OutputTokens)
+	if inputLimit > 0 {
+		budget = min(budget, inputLimit)
+	}
+	for _, end := range ends {
+		recent := c.messagesForModel(project(chain[end+1:], nil))
 		post := request
 		post.Messages = append(append([]model.Message{}, system...), recent...)
-		available := c.budget(request.OutputTokens) - Estimate(post) - 22
+		available := budget - Estimate(post) - 22
 		limit := min(768, c.Window/6, available)
+		if ceiling := c.Selection.Model.MaxOutputTokens; ceiling > 0 {
+			limit = min(limit, ceiling)
+		}
 		if limit < 20 {
 			continue
 		}
@@ -435,9 +511,13 @@ func (c Context) compact(ctx context.Context, request model.Request, system []mo
 		if result.Stop != model.StopCompleted || result.Message.Role != model.Assistant || clean == "" || estimateText(clean) > limit {
 			return request, fmt.Errorf("%w: summary is invalid or too long; history was preserved", ErrContextBudget)
 		}
-		summary := &Compaction{Version: 1, From: first, Through: chain[end].ID, Model: c.ModelName, Text: clean}
+		version := 1
+		if chain[end].Kind == ToolResult {
+			version = 2
+		}
+		summary := &Compaction{Version: version, From: first, Through: chain[end].ID, Model: c.ModelName, Text: clean}
 		post.Messages = append(append([]model.Message{}, system...), c.messagesForModel(project(chain[end+1:], summary))...)
-		if Estimate(post) > c.budget(post.OutputTokens) {
+		if Estimate(post) > budget {
 			return request, fmt.Errorf("%w: summary and recent history do not fit; history was preserved", ErrContextBudget)
 		}
 		if err := j.append(Record{Kind: Summary, Compaction: summary, Usage: c.Service.withEstimatedCost(result.Usage)}); err != nil {

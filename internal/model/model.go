@@ -302,12 +302,13 @@ func (r *Registry) Lookup(name string) (Selection, error) {
 }
 
 var (
-	ErrAuthentication = errors.New("provider authentication failed")
-	ErrRateLimit      = errors.New("provider rate limit reached")
-	ErrRemote         = errors.New("provider request failed")
-	ErrProtocol       = errors.New("invalid provider stream")
-	ErrInterrupted    = errors.New("provider stream ended before completion")
-	ErrOutputLimit    = errors.New("model output limit reached")
-	ErrEmptyResponse  = errors.New("model returned no text")
-	ErrFiltered       = errors.New("model response was filtered")
+	ErrAuthentication  = errors.New("provider authentication failed")
+	ErrRateLimit       = errors.New("provider rate limit reached")
+	ErrRemote          = errors.New("provider request failed")
+	ErrProtocol        = errors.New("invalid provider stream")
+	ErrInterrupted     = errors.New("provider stream ended before completion")
+	ErrOutputLimit     = errors.New("model output limit reached")
+	ErrContextOverflow = errors.New("provider context window exceeded")
+	ErrEmptyResponse   = errors.New("model returned no text")
+	ErrFiltered        = errors.New("model response was filtered")
 )

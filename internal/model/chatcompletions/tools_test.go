@@ -42,9 +42,15 @@ func TestToolStreamRoundTrip(t *testing.T) {
 				if err := json.NewDecoder(req.Body).Decode(&payload); err != nil {
 					t.Errorf("decode request: %v", err)
 				}
-				if len(payload.Tools) != 1 || payload.Tools[0].Type != "function" ||
-					payload.Tools[0].Function.Name != "read" || !json.Valid(payload.Tools[0].Function.Parameters) {
+				if len(payload.Tools) != 2 {
 					t.Errorf("default tool definitions = %+v", payload.Tools)
+				} else {
+					for i, name := range []string{"read", "bash"} {
+						tool := payload.Tools[i]
+						if tool.Type != "function" || tool.Function.Name != name || !json.Valid(tool.Function.Parameters) {
+							t.Errorf("default tool %q = %+v", name, tool)
+						}
+					}
 				}
 				w.Header().Set("Content-Type", "text/event-stream")
 				switch requests.Add(1) {
