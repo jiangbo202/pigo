@@ -108,8 +108,8 @@ func (a App) bindCommand(flags *pflag.FlagSet, agentDir, sessionDir *string, pac
 		if catalogAction && (sf.admin() != 0 || strings.TrimSpace(*prompt) != "" || sf.resume != "" || sf.recent || sf.branch != "" || sf.compact) {
 			return a.fail(exitUsage, errors.New("run catalog and settings commands separately"))
 		}
-		if *mode == "json" && (sf.admin() != 0 || catalogAction || (strings.TrimSpace(*prompt) == "" && rf.template == "")) {
-			return a.fail(exitUsage, errors.New("--mode json requires a prompt run"))
+		if *mode == "json" && (sf.admin() != 0 || catalogAction || (strings.TrimSpace(*prompt) == "" && rf.template == "" && !sf.compact)) {
+			return a.fail(exitUsage, errors.New("--mode json requires a prompt run or --compact"))
 		}
 		if (*mode == "interactive" || *mode == "rpc") && (strings.TrimSpace(*prompt) != "" || rf.template != "" || rf.skill != "" || sf.admin() != 0 || sf.compact || sf.branch != "" || catalogAction) {
 			return a.fail(exitUsage, errors.New("start interactive mode without a one-shot action"))
@@ -308,7 +308,7 @@ type invocation struct {
 	report           *diagnosticReport
 	view             *transcript
 	restoreHistory   func(*session.Journal)
-	restoreDraft     func(string)
+	restoreDraft     func(text string, keepExisting bool)
 	steering         <-chan string
 	pending          *messageQueue
 	contextModel     string
@@ -512,15 +512,19 @@ func (r *invocation) runPromptWithAttachments(ctx context.Context, active **sess
 	}
 	selection.Client = model.RetryClient{
 		Client: selection.Client, MaxRetries: retries, BaseDelay: r.settings.RetryBaseDelay, IdleTimeout: r.settings.HTTPIdleTimeout,
-		Notify: func(attempt int, delay time.Duration) {
+		Notify: func(ctx context.Context, attempt int, delay time.Duration, cause error) error {
 			if r.view != nil {
 				r.view.resetLine()
 			}
 			a.notices([]string{fmt.Sprintf("retrying model request (%d/%d) in %s", attempt, retries, delay)})
+			return agent.EmitEvent(ctx, agent.Event{Type: agent.RetryScheduled, Retry: &agent.RetryInfo{
+				Attempt: attempt, MaxRetries: retries, Delay: delay, Reason: "transient",
+			}, Err: cause})
 		},
 	}
 	lifecycle := session.Context{
 		DisableAutoCompact: !r.settings.AutoCompact, Window: selection.Model.ContextTokens, AdaptiveOutput: r.settings.OutputTokens == 0, Selection: selection, Key: key, ModelName: modelName, Service: service,
+		KeepRecentTokens: r.settings.KeepRecentTokens,
 		Notify: func(note string) {
 			if r.view != nil {
 				r.view.resetLine()
@@ -528,32 +532,6 @@ func (r *invocation) runPromptWithAttachments(ctx context.Context, active **sess
 			a.notices([]string{note})
 		},
 	}
-	if compact {
-		compactCtx, cancel := agent.WithRunTimeout(ctx, r.settings.Timeout)
-		err := lifecycle.Compact(compactCtx, request)
-		if compactCtx.Err() == context.DeadlineExceeded && ctx.Err() == nil {
-			err = fmt.Errorf("compaction exceeded its time limit (%s): %w", r.settings.Timeout, compactCtx.Err())
-		}
-		cancel()
-		if err != nil {
-			return failRun(err)
-		}
-		if strings.TrimSpace(prompt) == "" {
-			return exitOK
-		}
-	}
-	if err := service.BeginBlocks(blocks, cwd); err != nil {
-		return failRun(err)
-	}
-	if r.view != nil && r.view.onImage != nil {
-		for _, block := range blocks {
-			if block.Image != nil {
-				block.Attachment = redact(block.Attachment, secrets)
-				r.view.onImage(block)
-			}
-		}
-	}
-
 	var last byte
 	var printed bool
 	writeText := func(value string) error {
@@ -571,6 +549,114 @@ func (r *invocation) runPromptWithAttachments(ctx context.Context, active **sess
 		}
 		return nil
 	}
+	observe := func(ctx context.Context, event agent.Event) error {
+		rawEvent := event
+		event = redactEvent(event, secrets)
+		if event.Type != agent.ToolStarted {
+			if err := service.Observe(ctx, rawEvent); err != nil {
+				if event.Type == agent.RunFinished {
+					event.Status, event.Err = agent.Failed, err
+					if r.mode == "json" {
+						_ = writeEvent(encoder, event, secrets, time.Since(started))
+					}
+					if r.observer != nil {
+						_ = r.observer(ctx, event)
+					}
+				}
+				return err
+			}
+		}
+		if r.observer != nil && event.Type != agent.ToolStarted {
+			if err := r.observer(ctx, event); err != nil {
+				return err
+			}
+		}
+		if event.Type == agent.RunFinished && r.settings.LogLevel == "debug" {
+			fmt.Fprintf(a.Diagnostics, "pigo debug model=%s run_id=%s elapsed_ms=%d status=%s category=%s\n",
+				modelName, event.RunID, time.Since(started).Milliseconds(), event.Status, errorCategory(event.Err))
+		}
+		if r.mode == "json" {
+			if event.Type == agent.ToolStarted {
+				if err := service.Observe(ctx, rawEvent); err != nil {
+					return err
+				}
+			}
+			return writeEvent(encoder, event, secrets, time.Since(started))
+		}
+		if r.view != nil {
+			if event.Type == agent.ToolStarted {
+				if err := service.Observe(ctx, rawEvent); err != nil {
+					return err
+				}
+			}
+			return r.view.event(event, secrets)
+		}
+		switch event.Type {
+		case agent.TurnStarted:
+			if stream {
+				return endLine()
+			}
+		case agent.TextDelta:
+			if stream {
+				return writeText(event.Text)
+			}
+		case agent.ToolStarted:
+			if event.Text != "" {
+				preview := terminalText(redact(event.Text, secrets))
+				_, err := fmt.Fprintln(a.Diagnostics, preview)
+				if err != nil {
+					return err
+				}
+			}
+			if err := service.Observe(ctx, rawEvent); err != nil {
+				return err
+			}
+			if r.observer != nil {
+				return r.observer(ctx, event)
+			}
+			return nil
+		case agent.ToolFinished:
+			if event.Outcome.Name != "read" {
+				name := terminalText(redact(event.Outcome.Name, secrets))
+				status := string(event.Outcome.Status)
+				if event.Outcome.ExitCode != nil {
+					status += fmt.Sprintf(" (exit %d)", *event.Outcome.ExitCode)
+				}
+				_, err := fmt.Fprintf(a.Diagnostics, "%s: %s\n", name, status)
+				return err
+			}
+		}
+		return nil
+	}
+	if compact {
+		compactCtx, cancel := agent.WithRunTimeout(ctx, r.settings.Timeout)
+		compactCtx, _ = agent.WithEventStream(compactCtx, journal.Header.ID, observe)
+		err := lifecycle.Compact(compactCtx, request)
+		if compactCtx.Err() == context.DeadlineExceeded && ctx.Err() == nil {
+			err = fmt.Errorf("compaction exceeded its time limit (%s): %w", r.settings.Timeout, compactCtx.Err())
+		}
+		cancel()
+		if err != nil {
+			return failRun(err)
+		}
+		if strings.TrimSpace(prompt) == "" {
+			return exitOK
+		}
+	}
+	if err := service.RecordPromptSnapshot(promptText, request.Tools); err != nil {
+		return failRun(err)
+	}
+	if err := service.BeginBlocks(blocks, cwd); err != nil {
+		return failRun(err)
+	}
+	if r.view != nil && r.view.onImage != nil {
+		for _, block := range blocks {
+			if block.Image != nil {
+				block.Attachment = redact(block.Attachment, secrets)
+				r.view.onImage(block)
+			}
+		}
+	}
 	runner := agent.Runner{
 		Model: redactingClient{Client: selection.Client, secrets: secrets}, Key: key, Tools: registry,
 		Limits:             agent.Limits{Turns: r.settings.MaxTurns, Calls: r.settings.MaxToolCalls, OutputBytes: r.settings.MaxOutputBytes, Duration: r.settings.Timeout},
@@ -581,85 +667,7 @@ func (r *invocation) runPromptWithAttachments(ctx context.Context, active **sess
 		SteeringOneAtATime: r.settings.SteeringMode == "one-at-a-time",
 		PollSteering:       r.pollSteering(),
 		PendingSteering:    r.pendingSteering(),
-		Observe: func(ctx context.Context, event agent.Event) error {
-			rawEvent := event
-			event = redactEvent(event, secrets)
-			if event.Type != agent.ToolStarted {
-				if err := service.Observe(ctx, rawEvent); err != nil {
-					if event.Type == agent.RunFinished {
-						event.Status, event.Err = agent.Failed, err
-						if r.mode == "json" {
-							_ = writeEvent(encoder, event, secrets, time.Since(started))
-						}
-						if r.observer != nil {
-							_ = r.observer(ctx, event)
-						}
-					}
-					return err
-				}
-			}
-			if r.observer != nil && event.Type != agent.ToolStarted {
-				if err := r.observer(ctx, event); err != nil {
-					return err
-				}
-			}
-			if event.Type == agent.RunFinished && r.settings.LogLevel == "debug" {
-				fmt.Fprintf(a.Diagnostics, "pigo debug model=%s run_id=%s elapsed_ms=%d status=%s category=%s\n",
-					modelName, event.RunID, time.Since(started).Milliseconds(), event.Status, errorCategory(event.Err))
-			}
-			if r.mode == "json" {
-				if event.Type == agent.ToolStarted {
-					if err := service.Observe(ctx, rawEvent); err != nil {
-						return err
-					}
-				}
-				return writeEvent(encoder, event, secrets, time.Since(started))
-			}
-			if r.view != nil {
-				if event.Type == agent.ToolStarted {
-					if err := service.Observe(ctx, rawEvent); err != nil {
-						return err
-					}
-				}
-				return r.view.event(event, secrets)
-			}
-			switch event.Type {
-			case agent.TurnStarted:
-				if stream {
-					return endLine()
-				}
-			case agent.TextDelta:
-				if stream {
-					return writeText(event.Text)
-				}
-			case agent.ToolStarted:
-				if event.Text != "" {
-					preview := terminalText(redact(event.Text, secrets))
-					_, err := fmt.Fprintln(a.Diagnostics, preview)
-					if err != nil {
-						return err
-					}
-				}
-				if err := service.Observe(ctx, rawEvent); err != nil {
-					return err
-				}
-				if r.observer != nil {
-					return r.observer(ctx, event)
-				}
-				return nil
-			case agent.ToolFinished:
-				if event.Outcome.Name != "read" {
-					name := terminalText(redact(event.Outcome.Name, secrets))
-					status := string(event.Outcome.Status)
-					if event.Outcome.ExitCode != nil {
-						status += fmt.Sprintf(" (exit %d)", *event.Outcome.ExitCode)
-					}
-					_, err := fmt.Fprintf(a.Diagnostics, "%s: %s\n", name, status)
-					return err
-				}
-			}
-			return nil
-		},
+		Observe:            observe,
 	}
 	result, err := runner.Run(withBashSession(ctx, journal, modelName, selection.Model.ID, thinking), journal.Header.ID, request)
 	if err != nil {

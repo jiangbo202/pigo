@@ -329,7 +329,8 @@ func TestRPCQueueModelAndMessageTreeOperations(t *testing.T) {
 	if errorCode(p.response(2)) != nil {
 		t.Fatal("model selection failed")
 	}
-	p.write(3, "prompt", map[string]string{"text": "initial"})
+	const originalPrompt = "检查项目\n路径 包含空格"
+	p.write(3, "prompt", map[string]string{"text": originalPrompt})
 	p.response(3)
 	<-entered
 	p.write(4, "steer", map[string]string{"text": "first steering"})
@@ -364,13 +365,29 @@ func TestRPCQueueModelAndMessageTreeOperations(t *testing.T) {
 	if errorCode(p.response(10)) != nil {
 		t.Fatal("label failed")
 	}
-	p.write(11, "session/branch", map[string]any{"id": "root", "summary": true})
+	p.write(11, "session/branch", map[string]any{"id": userID, "summary": true})
 	if errorCode(p.response(11)) != nil {
 		t.Fatal("summary branch was rejected")
 	}
 	operation := p.notification("session/operation")
-	if operation["completed"] != true {
+	if operation["completed"] != true || operation["draft"] != originalPrompt || operation["head"] == userID {
 		t.Fatalf("summary failed: %+v", operation)
+	}
+	p.write(21, "session/snapshot", nil)
+	snapshot := p.response(21)["result"].(map[string]any)
+	messages := snapshot["messages"].([]any)
+	if len(messages) != 1 || !strings.Contains(messages[0].(map[string]any)["text"].(string), "Summary of another conversation branch") {
+		t.Fatalf("summary must be attached before the original user message: %+v", messages)
+	}
+	p.write(22, "session/branch", map[string]string{"id": userID})
+	selected := p.response(22)["result"].(map[string]any)
+	if selected["draft"] != originalPrompt || selected["head"] == userID || selected["session_id"] != operation["session_id"] {
+		t.Fatalf("normal navigation returned the wrong draft or session: %+v", selected)
+	}
+	p.write(23, "session/snapshot", nil)
+	beforeUser := p.response(23)["result"].(map[string]any)
+	if remaining := beforeUser["messages"].([]any); len(remaining) != 0 {
+		t.Fatalf("navigation retained the selected message: %+v", remaining)
 	}
 	p.write(12, "session/tree", map[string]string{"filter": "labeled"})
 	labeled := p.response(12)["result"].([]any)
@@ -385,6 +402,49 @@ func TestRPCQueueModelAndMessageTreeOperations(t *testing.T) {
 	p.response(14)
 	if code := <-p.done; code != exitOK {
 		t.Fatalf("RPC exit %d", code)
+	}
+}
+
+func TestRPCContextEditChangesNextRequestAndKeepsOriginalMessage(t *testing.T) {
+	t.Chdir(t.TempDir())
+	const raw = "original archived prompt"
+	const replacement = "updated model context"
+	seen := make(chan string, 2)
+	app := stage4App(t, modeClient(func(_ context.Context, req model.Request, onText func(string) error) (model.Result, error) {
+		seen <- contextText(req)
+		return textReply("done", onText)
+	}), "", &bytes.Buffer{}, &bytes.Buffer{})
+	p := newPeer(t, app, "--agent-dir", t.TempDir())
+	p.write(1, "initialize", map[string]int{"protocol_version": 1})
+	p.response(1)
+	p.write(2, "prompt", map[string]string{"text": raw})
+	p.response(2)
+	p.terminal()
+	<-seen
+	p.write(3, "session/tree", map[string]string{"filter": "user"})
+	rows := p.response(3)["result"].([]any)
+	id := rows[0].(map[string]any)["id"].(string)
+	p.write(4, "session/context_edit", map[string]string{"id": id, "text": replacement})
+	if response := p.response(4); response["result"] == nil {
+		t.Fatalf("edit failed: %+v", response)
+	}
+	p.write(5, "session/tree", map[string]string{"filter": "user"})
+	if rows := p.response(5)["result"].([]any); rows[0].(map[string]any)["text"] != raw {
+		t.Fatalf("original tree message was changed: %+v", rows)
+	}
+	p.write(6, "prompt", map[string]string{"text": "continue"})
+	p.response(6)
+	p.terminal()
+	if request := <-seen; !strings.Contains(request, replacement) || strings.Contains(request, raw) {
+		t.Fatalf("wrong model context after edit: %s", request)
+	}
+	p.write(7, "session/context_edit", map[string]any{"id": id, "text": nil})
+	if response := p.response(7); response["result"] == nil {
+		t.Fatalf("omit failed: %+v", response)
+	}
+	p.write(8, "session/snapshot", nil)
+	if snapshot := p.response(8)["result"].(map[string]any); len(snapshot["messages"].([]any)) != 3 {
+		t.Fatalf("expected first user message omitted from context: %+v", snapshot)
 	}
 }
 
@@ -426,7 +486,19 @@ func TestRPCFollowUpAllDelivery(t *testing.T) {
 	}
 	close(release)
 	p.terminal()
-	p.terminal()
+	for roundDone := false; !roundDone; {
+		frame := p.next()
+		if frame["method"] == "session/idle" {
+			t.Fatalf("session reported idle before queued work completed: %+v", frame)
+		}
+		if frame["method"] == "run/event" {
+			event := frame["params"].(map[string]any)["event"].(map[string]any)
+			roundDone = event["type"] == "run_finished"
+		}
+	}
+	if idle := p.notification("session/idle"); idle["pending_count"] != float64(0) || idle["run_id"] == "" {
+		t.Fatalf("wrong idle notification: %+v", idle)
+	}
 	if <-received != "initial" || <-received != "next one\n\nnext two" {
 		t.Fatal("follow-up merging failed")
 	}

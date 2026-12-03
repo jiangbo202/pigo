@@ -97,3 +97,46 @@ func TestMessagesProtocolErrors(t *testing.T) {
 		})
 	}
 }
+
+func TestMessagesEncodesImagesInsideToolResult(t *testing.T) {
+	outcome := model.Outcome{ID: "capture", Status: model.ToolOK, Output: "done",
+		Images: []model.Image{{MediaType: "image/png", Data: []byte("image")}}}
+	payload, err := encode(model.Request{ModelID: "fake", OutputTokens: 100, Messages: []model.Message{
+		{Role: model.User, Blocks: []model.Block{{Value: "capture"}}},
+		{Role: model.Assistant, Blocks: []model.Block{{Call: &model.ToolCall{ID: "capture", Name: "screen", Arguments: json.RawMessage(`{}`)}}}},
+		{Role: model.ToolResult, Outcome: &outcome},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := payload.Messages[2].Content[0]
+	parts, ok := result.Content.([]block)
+	if !ok || result.ToolUseID != outcome.ID || len(parts) != 2 || parts[0].Type != "text" ||
+		parts[1].Type != "image" || parts[1].Source == nil || parts[1].Source.MediaType != "image/png" {
+		t.Fatalf("unexpected Messages tool result: %+v", result)
+	}
+}
+
+func TestMessagesPutsFailedToolImagesAfterAllResults(t *testing.T) {
+	payload, err := encode(model.Request{ModelID: "fake", OutputTokens: 100, Messages: []model.Message{
+		{Role: model.User, Blocks: []model.Block{{Value: "capture"}}},
+		{Role: model.Assistant, Blocks: []model.Block{
+			{Call: &model.ToolCall{ID: "capture", Name: "screen", Arguments: json.RawMessage(`{}`)}},
+			{Call: &model.ToolCall{ID: "read", Name: "read", Arguments: json.RawMessage(`{}`)}},
+		}},
+		{Role: model.ToolResult, Outcome: &model.Outcome{ID: "capture", Status: model.ToolFailed,
+			Images: []model.Image{{MediaType: "image/png", Data: []byte("image")}}}},
+		{Role: model.ToolResult, Outcome: &model.Outcome{ID: "read", Status: model.ToolOK}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocks := payload.Messages[2].Content
+	if len(blocks) != 4 || !blocks[0].IsError || blocks[1].ToolUseID != "read" ||
+		blocks[2].Type != "text" || blocks[3].Type != "image" {
+		t.Fatalf("incorrect order for failed tool images: %+v", blocks)
+	}
+	if _, ok := blocks[0].Content.(string); !ok {
+		t.Fatalf("failed tool result must contain text: %+v", blocks[0])
+	}
+}

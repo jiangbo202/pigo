@@ -277,6 +277,22 @@ func (r *invocation) interactiveCommand(active **session.Journal, line string) (
 				fmt.Fprintln(r.Diagnostics, "pigo: new conversation")
 			case "/resume", "/tree", "/fork", "/clone":
 				work = func(ctx context.Context, _ approval) { r.sessionCommand(ctx, active, command, arg) }
+			case "/context-edit":
+				id, value, _ := strings.Cut(arg, " ")
+				value = strings.TrimSpace(value)
+				if id == "" || value == "" {
+					fmt.Fprintln(r.Diagnostics, "pigo: usage: /context-edit MESSAGE_ID TEXT or --omit")
+					break
+				}
+				var text *string
+				if value != "--omit" {
+					text = &value
+				}
+				if err := r.editContext(*active, id, text); err != nil {
+					r.fail(exitRun, err)
+					break
+				}
+				fmt.Fprintln(r.Diagnostics, "pigo: updated model context for", id)
 			case "/model":
 				if arg == "refresh" || strings.HasPrefix(arg, "refresh ") {
 					provider := strings.TrimSpace(strings.TrimPrefix(arg, "refresh"))

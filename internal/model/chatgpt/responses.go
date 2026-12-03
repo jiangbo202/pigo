@@ -94,7 +94,7 @@ type inputItem struct {
 	CallID    string     `json:"call_id,omitempty"`
 	Name      string     `json:"name,omitempty"`
 	Arguments string     `json:"arguments,omitempty"`
-	Output    string     `json:"output,omitempty"`
+	Output    any        `json:"output,omitempty"`
 }
 
 func encodeRequest(request model.Request, replayKey [32]byte) ([]byte, error) {
@@ -109,11 +109,23 @@ func encodeRequest(request model.Request, replayKey [32]byte) ([]byte, error) {
 			if message.Outcome == nil || message.Outcome.ID == "" {
 				return nil, model.ErrProtocol
 			}
-			output, err := json.Marshal(message.Outcome)
+			outcome := message.Outcome
+			text, err := outcome.WireText()
 			if err != nil {
 				return nil, err
 			}
-			input = append(input, inputItem{Type: "function_call_output", CallID: message.Outcome.ID, Output: string(output)})
+			var output any = text
+			if len(outcome.Images) != 0 {
+				parts := []map[string]string{{"type": "input_text", "text": text}}
+				for _, image := range outcome.Images {
+					if !image.Valid() {
+						return nil, model.ErrProtocol
+					}
+					parts = append(parts, map[string]string{"type": "input_image", "image_url": image.DataURL(), "detail": "auto"})
+				}
+				output = parts
+			}
+			input = append(input, inputItem{Type: "function_call_output", CallID: outcome.ID, Output: output})
 			continue
 		}
 		if message.Role == model.Assistant && message.ReplayKey == replayKey {

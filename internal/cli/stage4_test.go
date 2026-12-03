@@ -80,19 +80,78 @@ func TestModeParity(t *testing.T) {
 			}
 			if mode == "json" {
 				events := parseEvents(t, out.String())
-				var gotTool bool
+				var modelReady, toolDone, completed int
+				firstTurn := events[1].TurnID
 				for _, event := range events {
-					if event.Tool != nil && event.Tool.Name == "edit" && event.Tool.Status == model.ToolOK {
-						gotTool = true
+					if event.TurnID != firstTurn {
+						continue
+					}
+					switch event.Type {
+					case agent.TurnFinished:
+						modelReady = event.Seq
+					case agent.ToolFinished:
+						if event.Tool != nil && event.Tool.Name == "edit" && event.Tool.Status == model.ToolOK {
+							toolDone = event.Seq
+						}
+					case agent.TurnCompleted:
+						if len(event.ToolResults) != 1 || event.ToolResults[0].CallID != "tool_one" || event.ToolResults[0].Status != model.ToolOK {
+							t.Fatalf("missing finalized tool result: %+v", event)
+						}
+						completed = event.Seq
 					}
 				}
-				if !gotTool || events[len(events)-1].Status != agent.Succeeded {
+				if modelReady == 0 || modelReady >= toolDone || toolDone >= completed || events[len(events)-1].Status != agent.Succeeded {
 					t.Fatalf("events: %+v", events)
 				}
 			} else if out.String() != "done\n" {
 				t.Fatalf("stdout=%q", out.String())
 			}
 		})
+	}
+}
+
+func TestManualCompactionPublishesRetryAndCompletion(t *testing.T) {
+	t.Chdir(t.TempDir())
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "settings.json"), []byte(`{"retry":{"baseDelayMs":0}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var out, diag bytes.Buffer
+	attempts := 0
+	client := modeClient(func(_ context.Context, req model.Request, onText func(string) error) (model.Result, error) {
+		if len(req.Tools) != 0 {
+			return textReply("done", onText)
+		}
+		attempts++
+		if attempts == 1 {
+			return model.Result{}, model.ErrTransient
+		}
+		return model.Result{Stop: model.StopCompleted, Message: model.Message{Role: model.Assistant,
+			Blocks: []model.Block{{Value: "prior work summarized"}}}}, nil
+	})
+	app := stage4App(t, client, "", &out, &diag)
+	if code := app.Run(t.Context(), []string{"--agent-dir", dir, "-p", strings.Repeat("older details ", 100)}); code != exitOK {
+		t.Fatal(diag.String())
+	}
+	if code := app.Run(t.Context(), []string{"--agent-dir", dir, "--continue", "-p", "latest"}); code != exitOK {
+		t.Fatal(diag.String())
+	}
+	out.Reset()
+	if code := app.Run(t.Context(), []string{"--agent-dir", dir, "--continue", "--compact", "--mode", "json"}); code != exitOK {
+		t.Fatal(diag.String())
+	}
+	decoder := json.NewDecoder(&out)
+	var started, retry, finished jsonEvent
+	for _, event := range []*jsonEvent{&started, &retry, &finished} {
+		if err := decoder.Decode(event); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if started.Type != agent.CompactionStarted || started.Compaction == nil || started.Compaction.Reason != "manual" ||
+		retry.Type != agent.RetryScheduled || retry.Retry == nil || retry.Retry.Attempt != 1 || retry.Retry.MaxRetries != 3 || retry.Retry.Reason != "transient" || retry.Category != "provider" ||
+		finished.Type != agent.CompactionFinished || finished.Status != agent.Succeeded || finished.Compaction == nil || *finished.Compaction != *started.Compaction ||
+		started.Seq != 1 || retry.Seq != 2 || finished.Seq != 3 || started.RunID == "" || started.RunID != retry.RunID || started.RunID != finished.RunID || decoder.More() {
+		t.Fatalf("unexpected manual compaction events: %+v, %+v, %+v", started, retry, finished)
 	}
 }
 
@@ -216,12 +275,31 @@ func TestContextOverflowContinuesWithoutReplayingTools(t *testing.T) {
 			}
 			out.Reset()
 			diag.Reset()
-			code := app.Run(t.Context(), []string{"--agent-dir", dir, "--continue", "-p", "CURRENT TASK"})
+			code := app.Run(t.Context(), []string{"--agent-dir", dir, "--continue", "--mode", "json", "-p", "CURRENT TASK"})
 			if code != tc.wantCode || (tc.wantRetry && (summaries != 1 || attempts != 2)) || (!tc.wantRetry && (summaries != 0 || attempts != 1)) {
 				t.Fatalf("exit = %d, summaries = %d, attempts = %d, stderr = %s", code, summaries, attempts, &diag)
 			}
-			if tc.wantCode == exitOK && out.String() != "continued after compaction\n" {
-				t.Fatalf("stdout = %q", out.String())
+			var started, finished, retry jsonEvent
+			var answered bool
+			for _, event := range parseEvents(t, out.String()) {
+				switch event.Type {
+				case agent.CompactionStarted:
+					started = event
+				case agent.CompactionFinished:
+					finished = event
+				case agent.RetryScheduled:
+					retry = event
+				case agent.TurnFinished:
+					answered = answered || event.Text == "continued after compaction"
+				}
+			}
+			if tc.wantRetry && (started.Compaction == nil || started.Compaction.Reason != "overflow" ||
+				started.Seq >= finished.Seq || finished.Seq >= retry.Seq || started.TurnID == "" || started.TurnID != retry.TurnID ||
+				retry.Retry == nil || retry.Retry.Reason != "context_overflow" || retry.Retry.MaxRetries != 1) {
+				t.Fatalf("wrong overflow recovery events: %+v, %+v, %+v", started, finished, retry)
+			}
+			if !tc.wantRetry && (started.Seq != 0 || retry.Seq != 0) || answered != (tc.wantCode == exitOK) {
+				t.Fatalf("unexpected recovery output: %s", &out)
 			}
 			if result, err := os.ReadFile("marker"); err != nil || string(result) != "x" {
 				t.Fatalf("tool should have run exactly once, marker = %q, err = %v", result, err)

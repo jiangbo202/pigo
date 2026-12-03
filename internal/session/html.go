@@ -85,6 +85,9 @@ func (j *Journal) ExportHTML(w io.Writer) error {
 		}
 		if record.Outcome != nil {
 			row.Blocks = append(row.Blocks, htmlBlock{Label: fmt.Sprint(record.Outcome.Status), Text: record.Outcome.Output})
+			for _, image := range record.Outcome.Images {
+				row.Blocks = append(row.Blocks, htmlBlock{Label: "Tool result image", Image: template.URL(image.DataURL())})
+			}
 		}
 		data.Messages = append(data.Messages, row)
 	}

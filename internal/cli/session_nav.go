@@ -8,8 +8,20 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"github.com/jiangbo202/pigo/internal/model"
 	"github.com/jiangbo202/pigo/internal/session"
 )
+
+func (r invocation) editContext(journal *session.Journal, id string, text *string) error {
+	if journal == nil {
+		return errors.New("no active conversation")
+	}
+	var replacement *model.Message
+	if text != nil {
+		replacement = &model.Message{Blocks: []model.Block{{Value: redact(*text, r.secrets("", ""))}}}
+	}
+	return journal.EditContext(id, replacement)
+}
 
 func shortSessionPrompt(prompt string) string {
 	prompt = strings.Join(strings.Fields(terminalText(prompt)), " ")
@@ -136,15 +148,13 @@ func (r *invocation) changeSessionContext(ctx context.Context, active **session.
 		if len(parts) > 2 || (len(parts) == 2 && parts[1] != "--summary") {
 			return errors.New("usage: /tree MESSAGE_ID [--summary]")
 		}
-		target := parts[0]
-		if len(parts) == 2 {
-			return r.branchWithSummary(ctx, active, target)
-		}
-		if err := journal.Branch(target); err != nil {
+		draft, err := r.navigateTree(ctx, active, parts[0], len(parts) == 2)
+		if err != nil {
 			return err
 		}
-		r.switchSession(active, journal)
-		fmt.Fprintln(r.Diagnostics, "pigo: selected checkpoint", arg)
+		if draft != "" && r.restoreDraft != nil {
+			r.restoreDraft(draft, true)
+		}
 		return nil
 	}
 
@@ -174,9 +184,27 @@ func (r *invocation) changeSessionContext(ctx context.Context, active **session.
 	r.switchSession(active, next)
 	fmt.Fprintln(r.Diagnostics, "pigo:", cmd+" created session", next.Header.ID)
 	if draft != "" && r.restoreDraft != nil {
-		r.restoreDraft(draft)
+		r.restoreDraft(draft, false)
 	}
 	return nil
+}
+
+func (r *invocation) navigateTree(ctx context.Context, active **session.Journal, target string, summarize bool) (string, error) {
+	target = strings.TrimSpace(target)
+	journal := *active
+	if journal.Head() == target {
+		return "", nil
+	}
+	if summarize {
+		return r.branchWithSummary(ctx, active, target)
+	}
+	draft, err := journal.NavigateTree(target)
+	if err != nil {
+		return "", err
+	}
+	r.switchSession(active, journal)
+	fmt.Fprintln(r.Diagnostics, "pigo: selected checkpoint", target)
+	return draft, nil
 }
 
 func (r *invocation) switchSession(active **session.Journal, next *session.Journal) {

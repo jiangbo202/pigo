@@ -34,7 +34,7 @@ type RetryClient struct {
 	MaxRetries  int
 	BaseDelay   time.Duration
 	IdleTimeout time.Duration
-	Notify      func(attempt int, delay time.Duration)
+	Notify      func(ctx context.Context, attempt int, delay time.Duration, cause error) error
 }
 
 func (c RetryClient) Stream(ctx context.Context, key string, request Request, onText func(string) error) (Result, error) {
@@ -68,7 +68,9 @@ func (c RetryClient) Stream(ctx context.Context, key string, request Request, on
 			delay = max(delay, requested.After)
 		}
 		if c.Notify != nil {
-			c.Notify(attempt+1, delay)
+			if err := c.Notify(ctx, attempt+1, delay, err); err != nil {
+				return Result{}, err
+			}
 		}
 		if err := waitRetry(ctx, delay); err != nil {
 			return Result{}, err

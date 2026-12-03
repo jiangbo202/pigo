@@ -90,7 +90,10 @@ type screenHistory struct {
 	inputs []string
 }
 type screenDone struct{ flushed bool }
-type screenDraft string
+type screenDraft struct {
+	text         string
+	keepExisting bool
+}
 type screenSteered string
 type screenResult struct {
 	chatGPTAccountID string
@@ -362,9 +365,11 @@ func (m *screen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.rememberInput(string(msg))
 		return m, m.nextUpdate
 	case screenDraft:
-		m.resetEditor()
-		m.editor.SetValue(string(msg))
-		m.updateCompletion()
+		if !msg.keepExisting || (strings.TrimSpace(m.editor.Value()) == "" && len(m.images) == 0) {
+			m.resetEditor()
+			m.editor.SetValue(msg.text)
+			m.updateCompletion()
+		}
 		return m, m.nextUpdate
 	case screenHistory:
 		m.log, m.history = msg.log, msg.inputs
@@ -844,7 +849,7 @@ func (m *screen) start(dispatch func(*invocation, **session.Journal) (task, bool
 	run.restoreHistory = func(journal *session.Journal) {
 		send(m.savedHistory(journal))
 	}
-	run.restoreDraft = func(text string) { send(screenDraft(text)) }
+	run.restoreDraft = func(text string, keepExisting bool) { send(screenDraft{text: text, keepExisting: keepExisting}) }
 	run.view = &transcript{
 		out: screenWriter{send: sendOutput, styled: true}, reply: screenWriter{send: sendOutput, markdown: true},
 		user:      screenWriter{send: sendOutput, panel: userPanel},

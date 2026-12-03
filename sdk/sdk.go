@@ -22,49 +22,56 @@ import (
 )
 
 type (
-	Provider     = model.Provider
-	Metadata     = model.Metadata
-	Capabilities = model.Capabilities
-	Thinking     = model.Thinking
-	Client       = model.Client
-	Request      = model.Request
-	Result       = model.Result
-	Message      = model.Message
-	Block        = model.Block
-	Usage        = model.Usage
-	Role         = model.Role
-	StopReason   = model.StopReason
-	ToolCall     = model.ToolCall
-	Outcome      = model.Outcome
-	Tool         = tools.ExtensionTool
-	Field        = tools.Field
-	Permission   = tools.Permission
-	Event        = agent.Event
-	EventType    = agent.EventType
-	RunStatus    = agent.RunStatus
-	SessionInfo  = session.Item
+	Provider       = model.Provider
+	Metadata       = model.Metadata
+	Capabilities   = model.Capabilities
+	Thinking       = model.Thinking
+	Client         = model.Client
+	Request        = model.Request
+	Result         = model.Result
+	Message        = model.Message
+	Block          = model.Block
+	Image          = model.Image
+	Usage          = model.Usage
+	Role           = model.Role
+	StopReason     = model.StopReason
+	ToolCall       = model.ToolCall
+	Outcome        = model.Outcome
+	Tool           = tools.ExtensionTool
+	Field          = tools.Field
+	Permission     = tools.Permission
+	Event          = agent.Event
+	EventType      = agent.EventType
+	RetryInfo      = agent.RetryInfo
+	CompactionInfo = agent.CompactionInfo
+	RunStatus      = agent.RunStatus
+	SessionInfo    = session.Item
 )
 
 const (
-	System        = model.System
-	User          = model.User
-	Assistant     = model.Assistant
-	ToolResult    = model.ToolResult
-	StopCompleted = model.StopCompleted
-	StopTools     = model.StopTools
-	ToolOK        = model.ToolOK
-	ToolFailed    = model.ToolFailed
-	ToolDenied    = model.ToolDenied
-	Read          = tools.Read
-	Write         = tools.Write
-	Shell         = tools.Shell
-	RunStarted    = agent.RunStarted
-	TurnStarted   = agent.TurnStarted
-	TextDelta     = agent.TextDelta
-	TurnFinished  = agent.TurnFinished
-	ToolStarted   = agent.ToolStarted
-	ToolFinished  = agent.ToolFinished
-	RunFinished   = agent.RunFinished
+	System             = model.System
+	User               = model.User
+	Assistant          = model.Assistant
+	ToolResult         = model.ToolResult
+	StopCompleted      = model.StopCompleted
+	StopTools          = model.StopTools
+	ToolOK             = model.ToolOK
+	ToolFailed         = model.ToolFailed
+	ToolDenied         = model.ToolDenied
+	Read               = tools.Read
+	Write              = tools.Write
+	Shell              = tools.Shell
+	RunStarted         = agent.RunStarted
+	TurnStarted        = agent.TurnStarted
+	TextDelta          = agent.TextDelta
+	TurnFinished       = agent.TurnFinished
+	TurnCompleted      = agent.TurnCompleted
+	CompactionStarted  = agent.CompactionStarted
+	CompactionFinished = agent.CompactionFinished
+	RetryScheduled     = agent.RetryScheduled
+	ToolStarted        = agent.ToolStarted
+	ToolFinished       = agent.ToolFinished
+	RunFinished        = agent.RunFinished
 )
 
 type Command func(context.Context, string) (string, error)

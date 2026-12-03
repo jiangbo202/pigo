@@ -225,3 +225,28 @@ func TestCancelledLoginAndStream(t *testing.T) {
 		t.Fatalf("expected cancel from stream, got %v", err)
 	}
 }
+
+func TestResponsesEncodesToolImagesInCallOutput(t *testing.T) {
+	result := model.Outcome{ID: "capture", Status: model.ToolOK, Output: "done",
+		Images:  []model.Image{{MediaType: "image/png", Data: []byte("image")}},
+		Details: json.RawMessage(`{"private":"metadata"}`)}
+	data, err := encodeRequest(model.Request{Messages: []model.Message{{Role: model.ToolResult, Outcome: &result}}}, [32]byte{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wire struct {
+		Input []struct {
+			Type   string              `json:"type"`
+			CallID string              `json:"call_id"`
+			Output []map[string]string `json:"output"`
+		} `json:"input"`
+	}
+	if err := json.Unmarshal(data, &wire); err != nil {
+		t.Fatal(err)
+	}
+	if len(wire.Input) != 1 || wire.Input[0].Type != "function_call_output" || wire.Input[0].CallID != result.ID ||
+		len(wire.Input[0].Output) != 2 || wire.Input[0].Output[0]["type"] != "input_text" ||
+		wire.Input[0].Output[1]["image_url"] != result.Images[0].DataURL() || strings.Contains(string(data), "metadata") {
+		t.Fatalf("unexpected Responses tool result: %s", data)
+	}
+}

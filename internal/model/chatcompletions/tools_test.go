@@ -140,3 +140,40 @@ func TestRejectMalformedToolStreams(t *testing.T) {
 		})
 	}
 }
+
+func TestChatCompletionsPutsToolImagesAfterToolBatch(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var wire struct {
+			Messages []struct {
+				Role    string          `json:"role"`
+				CallID  string          `json:"tool_call_id"`
+				Content json.RawMessage `json:"content"`
+			} `json:"messages"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&wire); err != nil {
+			t.Error(err)
+		}
+		if m := wire.Messages; len(m) != 5 || m[2].Role != "tool" || m[2].CallID != "capture" ||
+			m[3].Role != "tool" || m[3].CallID != "read" || m[4].Role != "user" ||
+			!bytes.Contains(m[4].Content, []byte("data:image/png;base64,")) || !bytes.Contains(m[4].Content, []byte("capture")) {
+			t.Errorf("incorrect Chat Completions tool batch: %+v", m)
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, firstText+stopChunk+done)
+	}))
+	defer srv.Close()
+	client := NewClient(srv.Client(), srv.URL, false)
+	_, err := client.Stream(t.Context(), "key", model.Request{ModelID: "fixture", Messages: []model.Message{
+		{Role: model.User, Blocks: []model.Block{{Value: "capture and read"}}},
+		{Role: model.Assistant, Blocks: []model.Block{
+			{Call: &model.ToolCall{ID: "capture", Name: "screen", Arguments: json.RawMessage(`{}`)}},
+			{Call: &model.ToolCall{ID: "read", Name: "read", Arguments: json.RawMessage(`{}`)}},
+		}},
+		{Role: model.ToolResult, Outcome: &model.Outcome{ID: "capture", Name: "screen", Status: model.ToolOK,
+			Images: []model.Image{{MediaType: "image/png", Data: []byte("image")}}}},
+		{Role: model.ToolResult, Outcome: &model.Outcome{ID: "read", Name: "read", Status: model.ToolOK}},
+	}}, func(string) error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+}

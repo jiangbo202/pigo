@@ -55,6 +55,7 @@ type rpcUpdate struct {
 	journal      *session.Journal
 	operation    string
 	operationErr error
+	draft        string
 	worker       *invocation
 }
 
@@ -234,9 +235,12 @@ func (r invocation) rpc(parent context.Context, active *session.Journal) int {
 					state := map[string]any{"request_id": ticket, "operation": update.operation, "completed": update.operationErr == nil}
 					if active != nil {
 						state["session_id"] = active.Header.ID
+						state["head"] = active.Head()
 					}
 					if update.operationErr != nil {
 						state["error"] = terminalText(update.operationErr.Error())
+					} else {
+						state["draft"] = update.draft
 					}
 					send(rpcFrame{Method: "session/operation", Params: state})
 				}
@@ -264,7 +268,14 @@ func (r invocation) rpc(parent context.Context, active *session.Journal) int {
 					next := pending.take("follow-up", r.settings.FollowUpMode == "all")
 					if len(next) > 0 {
 						start(rpcRequest{ID: json.RawMessage(fmt.Sprintf("%q", "queued-"+next[0].ID))}, queueText(next))
+						continue
 					}
+				}
+				if active != nil && !send(rpcFrame{Method: "session/idle", Params: map[string]any{
+					"request_id": ticket, "session_id": sessionID, "run_id": currentRun,
+					"pending_count": len(pending.snapshot()),
+				}}) {
+					return exitRun
 				}
 			}
 		case request, ok := <-requests:
@@ -301,7 +312,7 @@ func (r invocation) rpc(parent context.Context, active *session.Journal) int {
 				}
 				initialized = true
 				success(req.ID, map[string]any{"protocol_version": rpcVersion, "version": Version, "commit": Commit,
-					"capabilities": []string{"prompt", "steer", "follow_up", "queue/add", "queue/mode", "queue/list", "queue/update", "queue/delete", "model/list", "model/set", "session/tree", "session/branch", "session/fork", "session/label", "cancel", "session/list", "session/resume", "session/snapshot", "tool/approve", "tool/deny", "shutdown"}})
+					"capabilities": []string{"prompt", "steer", "follow_up", "queue/add", "queue/mode", "queue/list", "queue/update", "queue/delete", "model/list", "model/set", "session/tree", "session/branch", "session/fork", "session/label", "session/context_edit", "cancel", "session/list", "session/resume", "session/snapshot", "session/idle", "tool/approve", "tool/deny", "shutdown"}})
 			case "prompt":
 				if busy != nil {
 					methodError(req.ID, "busy", "a prompt is already running")
@@ -452,6 +463,29 @@ func (r invocation) rpc(parent context.Context, active *session.Journal) int {
 					tree[i].Label = redact(tree[i].Label, secrets)
 				}
 				success(req.ID, tree)
+			case "session/context_edit":
+				if busy != nil {
+					methodError(req.ID, "busy", "wait for the current task")
+					continue
+				}
+				var params struct {
+					ID   string          `json:"id"`
+					Text json.RawMessage `json:"text"`
+				}
+				if !rpcParams(req.Params, &params) || active == nil || params.ID == "" || len(params.Text) == 0 {
+					methodError(req.ID, "invalid_params", "provide a message id and text or null in an active session")
+					continue
+				}
+				var text *string
+				if json.Unmarshal(params.Text, &text) != nil {
+					methodError(req.ID, "invalid_params", "text must be a string or null")
+					continue
+				}
+				if err := r.editContext(active, params.ID, text); err != nil {
+					methodError(req.ID, "session_error", err.Error())
+					continue
+				}
+				success(req.ID, map[string]string{"session_id": active.Header.ID, "head": active.Head()})
 			case "session/branch", "session/fork", "session/label":
 				if busy != nil {
 					methodError(req.ID, "busy", "wait for the current task")
@@ -483,12 +517,12 @@ func (r invocation) rpc(parent context.Context, active *session.Journal) int {
 					worker.Output = io.Discard
 					worker.Diagnostics = io.Discard
 					go func() {
-						err := worker.branchWithSummary(runCtx, &initial, params.ID)
+						draft, err := worker.navigateTree(runCtx, &initial, params.ID, true)
 						code := exitOK
 						if err != nil {
 							code = exitRun
 						}
-						updates <- rpcUpdate{exit: &code, journal: initial, operation: "session/branch", operationErr: err, worker: &worker}
+						updates <- rpcUpdate{exit: &code, journal: initial, operation: "session/branch", operationErr: err, draft: draft, worker: &worker}
 					}()
 					continue
 				}
@@ -501,7 +535,7 @@ func (r invocation) rpc(parent context.Context, active *session.Journal) int {
 				case "session/label":
 					err = active.LabelEntry(params.ID, params.Label)
 				case "session/branch":
-					err = r.changeSessionContext(ctx, &active, "/tree", params.ID)
+					draft, err = r.navigateTree(ctx, &active, params.ID, false)
 				case "session/fork":
 					err = r.changeSessionContext(ctx, &active, "/fork", params.ID)
 				}
@@ -596,7 +630,11 @@ func (r invocation) rpc(parent context.Context, active *session.Journal) int {
 				state := map[string]any{"session_id": sessionID, "run_id": currentRun, "seq": seq, "busy": busy != nil,
 					"events": history, "approval": approval}
 				if busy == nil && active != nil {
-					state["messages"] = rpcHistory(active.Messages(), r.secrets("", ""))
+					secrets := r.secrets("", "")
+					state["messages"] = rpcHistory(active.Messages(), secrets)
+					if snapshot := active.LatestPromptSnapshot(); snapshot != nil {
+						state["prompt_snapshot"] = (session.Service{Secrets: secrets}).RedactPromptSnapshot(*snapshot)
+					}
 				}
 				success(req.ID, state)
 			case "shutdown":
@@ -682,9 +720,16 @@ func rpcHistory(messages []model.Message, secrets []string) []map[string]any {
 			record["text"] = redact(value, secrets)
 		}
 		if o := message.Outcome; o != nil {
-			record["tool"] = redact(o.Name, secrets)
-			record["status"] = o.Status
-			record["tool_call_id"] = redact(o.ID, secrets)
+			result := (session.Service{Secrets: secrets}).RedactOutcome(*o)
+			record["tool"] = result.Name
+			record["status"] = result.Status
+			record["tool_call_id"] = result.ID
+			if len(result.Images) != 0 {
+				record["image_count"] = len(result.Images)
+			}
+			if len(result.Details) != 0 {
+				record["details"] = result.Details
+			}
 		}
 		out = append(out, record)
 	}

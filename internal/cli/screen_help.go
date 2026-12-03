@@ -16,6 +16,7 @@ func (r invocation) screenHelp(active *session.Journal) string {
 		"/resume [id]\tFind and restore a saved session",
 		"/session\tShow the current session ID",
 		"/tree\tBrowse messages, switch branches or summarize",
+		"/context-edit ID TEXT|--omit\tUpdate a message in model context",
 		"/label ID [text]\tLabel a message or clear its label",
 		"/import PATH\tImport Pigo or Pi v3 JSONL",
 		"/editor\tEdit the draft in VISUAL or EDITOR",

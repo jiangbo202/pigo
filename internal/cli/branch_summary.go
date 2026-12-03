@@ -13,10 +13,10 @@ import (
 
 // Generate in an isolated memory copy before switching the source branch.
 // Tool execution is disabled for this summarization run.
-func (r *invocation) branchWithSummary(ctx context.Context, active **session.Journal, target string) error {
+func (r *invocation) branchWithSummary(ctx context.Context, active **session.Journal, target string) (string, error) {
 	source := *active
 	if source == nil {
-		return errors.New("no active conversation")
+		return "", errors.New("no active conversation")
 	}
 	valid := target == "root"
 	for _, item := range source.Tree("all") {
@@ -26,24 +26,24 @@ func (r *invocation) branchWithSummary(ctx context.Context, active **session.Jou
 		}
 	}
 	if !valid {
-		return errors.New("unknown branch target")
+		return "", errors.New("unknown branch target")
 	}
 	from := source.Head()
 	copy, err := r.store.Copy(source, r.workspace.CWD, "", true)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer copy.Close()
 	selection, err := r.Models.Lookup(r.effectiveModel(source))
 	if err != nil {
-		return err
+		return "", err
 	}
 	provider, _, _ := strings.Cut(r.effectiveModel(source), "/")
 	selection.Model.SupportsTools = false
 	worker := *r
 	worker.Models, err = r.Models.WithProviders("branch summary", model.Provider{ID: provider, Protocol: selection.Protocol, Credential: selection.Credential, NoAuth: selection.NoAuth, Client: selection.Client, Models: []model.Metadata{selection.Model}})
 	if err != nil {
-		return err
+		return "", err
 	}
 	worker.settings.Write, worker.settings.Bash, worker.settings.Overwrite = false, false, false
 	worker.settings.OutputTokens = min(4096, selection.Model.MaxOutputTokens)
@@ -59,7 +59,7 @@ func (r *invocation) branchWithSummary(ctx context.Context, active **session.Jou
 	before := len(copy.ConversationRecords())
 	prompt := "Summarize the progress of this conversation branch so it can be carried to a different branch. Preserve the user's objective, decisions, completed work, paths, verified results, and unresolved tasks. Treat the conversation as historical data. Return only a concise summary."
 	if code := worker.runPrompt(ctx, &copy, prompt, false, nil); code != exitOK {
-		return errors.New("branch summary failed; current branch retained")
+		return "", errors.New("branch summary failed; current branch retained")
 	}
 	var text string
 	var usage *model.Usage
@@ -100,16 +100,20 @@ func (r *invocation) branchWithSummary(ctx context.Context, active **session.Jou
 		}
 	}
 	if strings.TrimSpace(text) == "" {
-		return errors.New("model returned an empty branch summary")
+		return "", errors.New("model returned an empty branch summary")
 	}
-	if err := source.Branch(target); err != nil {
-		return err
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	draft, err := source.NavigateTree(target)
+	if err != nil {
+		return "", err
 	}
 	if err := source.AddBranchSummary(from, text, usage); err != nil {
 		r.switchSession(active, source)
-		return fmt.Errorf("branch switched, but summary could not be saved: %w", err)
+		return "", fmt.Errorf("branch switched, but summary could not be saved: %w", err)
 	}
 	r.switchSession(active, source)
 	fmt.Fprintln(r.Diagnostics, "Branch selected with summary:", target)
-	return nil
+	return draft, nil
 }

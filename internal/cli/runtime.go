@@ -210,6 +210,7 @@ func (r invocation) printConfig() error {
 	}{
 		{"tuiMode", s.TUIMode}, {"steeringMode", s.SteeringMode}, {"followUpMode", s.FollowUpMode},
 		{"imagePreview", s.ImagePreview}, {"imageWidth", s.ImageWidth}, {"autoCompact", s.AutoCompact}, {"theme", s.Theme},
+		{"compaction.keepRecentTokens", s.KeepRecentTokens},
 		{"hideThinkingBlock", s.HideThinkingBlock}, {"wheelLines", s.WheelLines}, {"scrollbar", s.Scrollbar}, {"editorPadding", s.EditorPadding}, {"outputPadding", s.OutputPadding}, {"autocompleteItems", s.AutocompleteItems}, {"modelThinkingLevels", s.ModelThinkingLevels},
 		{"model", modelName}, {"stream", s.Stream}, {"logLevel", s.LogLevel}, {"outputTokens", outputTokens},
 		{"limits.turns", s.MaxTurns}, {"limits.toolCalls", s.MaxToolCalls}, {"limits.outputBytes", s.MaxOutputBytes}, {"limits.seconds", int(s.Timeout.Seconds())},
@@ -296,20 +297,30 @@ func (r invocation) approval(ask approval, registry *tools.Registry) approval {
 }
 
 type jsonEvent struct {
-	Version   int             `json:"version"`
-	Type      agent.EventType `json:"type"`
-	Seq       int             `json:"seq"`
-	SessionID string          `json:"session_id"`
-	RunID     string          `json:"run_id"`
-	TurnID    string          `json:"turn_id,omitempty"`
-	CallID    string          `json:"tool_call_id,omitempty"`
-	Status    agent.RunStatus `json:"status,omitempty"`
-	Category  string          `json:"error_category,omitempty"`
-	ElapsedMS *int64          `json:"elapsed_ms,omitempty"`
-	Text      string          `json:"text,omitempty"`
-	Usage     *jsonUsage      `json:"usage,omitempty"`
-	Tool      *jsonTool       `json:"tool,omitempty"`
-	ToolNames []string        `json:"tool_names,omitempty"`
+	Version     int                   `json:"version"`
+	Type        agent.EventType       `json:"type"`
+	Seq         int                   `json:"seq"`
+	SessionID   string                `json:"session_id"`
+	RunID       string                `json:"run_id"`
+	TurnID      string                `json:"turn_id,omitempty"`
+	CallID      string                `json:"tool_call_id,omitempty"`
+	Status      agent.RunStatus       `json:"status,omitempty"`
+	Category    string                `json:"error_category,omitempty"`
+	ElapsedMS   *int64                `json:"elapsed_ms,omitempty"`
+	Text        string                `json:"text,omitempty"`
+	Usage       *jsonUsage            `json:"usage,omitempty"`
+	Tool        *jsonTool             `json:"tool,omitempty"`
+	ToolResults []jsonTool            `json:"tool_results,omitempty"`
+	ToolNames   []string              `json:"tool_names,omitempty"`
+	Retry       *jsonRetry            `json:"retry,omitempty"`
+	Compaction  *agent.CompactionInfo `json:"compaction,omitempty"`
+}
+
+type jsonRetry struct {
+	Attempt    int    `json:"attempt"`
+	MaxRetries int    `json:"max_retries"`
+	DelayMS    int64  `json:"delay_ms"`
+	Reason     string `json:"reason"`
 }
 
 type jsonUsage struct {
@@ -319,11 +330,14 @@ type jsonUsage struct {
 }
 
 type jsonTool struct {
+	CallID    string           `json:"tool_call_id,omitempty"`
 	Name      string           `json:"name"`
 	Status    model.ToolStatus `json:"status"`
 	Output    string           `json:"output"`
 	ExitCode  *int             `json:"exit_code,omitempty"`
 	Truncated bool             `json:"truncated,omitempty"`
+	Images    []model.Image    `json:"images,omitempty"`
+	Details   json.RawMessage  `json:"details,omitempty"`
 }
 
 func eventRecord(e agent.Event, secrets []string, elapsed time.Duration) jsonEvent {
@@ -344,13 +358,31 @@ func eventRecord(e agent.Event, secrets []string, elapsed time.Duration) jsonEve
 	if e.Type == agent.RunFinished {
 		ms := elapsed.Milliseconds()
 		wire.ElapsedMS = &ms
+	}
+	if e.Err != nil {
 		wire.Category = errorCategory(e.Err)
 	}
+	if e.Retry != nil {
+		wire.Retry = &jsonRetry{Attempt: e.Retry.Attempt, MaxRetries: e.Retry.MaxRetries, DelayMS: e.Retry.Delay.Milliseconds(), Reason: e.Retry.Reason}
+	}
+	wire.Compaction = e.Compaction
 	if e.Usage != nil {
 		wire.Usage = &jsonUsage{Input: e.Usage.InputTokens, Output: e.Usage.OutputTokens, Total: e.Usage.TotalTokens}
 	}
+	toolRecord := func(outcome model.Outcome) jsonTool {
+		outcome = (session.Service{Secrets: secrets}).RedactOutcome(outcome)
+		return jsonTool{CallID: outcome.ID, Name: outcome.Name, Status: outcome.Status, Output: outcome.Output,
+			ExitCode: outcome.ExitCode, Truncated: outcome.Truncated, Images: outcome.Images, Details: outcome.Details}
+	}
 	if e.Outcome != nil {
-		wire.Tool = &jsonTool{Name: clean(e.Outcome.Name), Status: e.Outcome.Status, Output: clean(e.Outcome.Output), ExitCode: e.Outcome.ExitCode, Truncated: e.Outcome.Truncated}
+		tool := toolRecord(*e.Outcome)
+		wire.Tool = &tool
+	}
+	for _, outcome := range e.ToolResults {
+		tool := toolRecord(outcome)
+		// Each binary payload is delivered once, on its tool_finished event.
+		tool.Images = nil
+		wire.ToolResults = append(wire.ToolResults, tool)
 	}
 	if e.Message != nil {
 		var text strings.Builder

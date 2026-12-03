@@ -51,7 +51,7 @@ type block struct {
 	Name      string          `json:"name,omitempty"`
 	Input     json.RawMessage `json:"input,omitempty"`
 	ToolUseID string          `json:"tool_use_id,omitempty"`
-	Content   string          `json:"content,omitempty"`
+	Content   any             `json:"content,omitempty"`
 	IsError   bool            `json:"is_error,omitempty"`
 }
 
@@ -86,6 +86,7 @@ func encode(r model.Request) (request, error) {
 	payload := request{Model: r.ModelID, MaxTokens: r.OutputTokens, Stream: true, Thinking: map[string]string{"type": "disabled"}}
 	var system []string
 	var pending []string
+	var errorImages []block
 	push := func(role model.Role, content ...block) {
 		if len(payload.Messages) > 0 && payload.Messages[len(payload.Messages)-1].Role == role {
 			last := &payload.Messages[len(payload.Messages)-1]
@@ -131,12 +132,34 @@ func encode(r model.Request) (request, error) {
 			if out == nil || len(pending) == 0 || pending[0] != out.ID {
 				return request{}, fmt.Errorf("%w: Messages tool result does not match the assistant call", model.ErrProtocol)
 			}
-			data, err := json.Marshal(out)
+			text, err := out.WireText()
 			if err != nil {
 				return request{}, err
 			}
-			push(model.User, block{Type: "tool_result", ToolUseID: out.ID, Content: string(data), IsError: out.Status != model.ToolOK})
+			var result any = text
+			if len(out.Images) != 0 {
+				content := []block{{Type: "text", Text: text}}
+				for _, image := range out.Images {
+					if !image.Valid() {
+						return request{}, model.ErrProtocol
+					}
+					content = append(content, block{Type: "image", Source: &imageSource{Type: "base64", MediaType: image.MediaType, Data: image.Data}})
+				}
+				if out.Status == model.ToolOK {
+					result = content
+				} else {
+					// Anthropic only accepts text inside a failed tool result.
+					caption := "Images from the error result of tool call " + out.ID + " (" + out.Name + "):"
+					errorImages = append(errorImages, block{Type: "text", Text: caption})
+					errorImages = append(errorImages, content[1:]...)
+				}
+			}
+			push(model.User, block{Type: "tool_result", ToolUseID: out.ID, Content: result, IsError: out.Status != model.ToolOK})
 			pending = pending[1:]
+			if len(pending) == 0 && len(errorImages) != 0 {
+				push(model.User, errorImages...)
+				errorImages = nil
+			}
 		default:
 			return request{}, fmt.Errorf("%w: unsupported Messages history role", model.ErrProtocol)
 		}

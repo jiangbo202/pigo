@@ -127,12 +127,22 @@ func cloneEvent(event agent.Event) agent.Event {
 		event.Usage = &copy
 	}
 	if event.Outcome != nil {
-		copy := *event.Outcome
-		if copy.ExitCode != nil {
-			code := *copy.ExitCode
-			copy.ExitCode = &code
-		}
+		copy := event.Outcome.Clone()
 		event.Outcome = &copy
+	}
+	if len(event.ToolResults) > 0 {
+		event.ToolResults = append([]model.Outcome(nil), event.ToolResults...)
+		for i, outcome := range event.ToolResults {
+			event.ToolResults[i] = outcome.Clone()
+		}
+	}
+	if event.Retry != nil {
+		copy := *event.Retry
+		event.Retry = &copy
+	}
+	if event.Compaction != nil {
+		copy := *event.Compaction
+		event.Compaction = &copy
 	}
 	if event.Message != nil {
 		msg := *event.Message

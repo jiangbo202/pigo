@@ -36,7 +36,7 @@ func TestRetryClient(t *testing.T) {
 			var delays []time.Duration
 			client := RetryClient{
 				MaxRetries: 3, BaseDelay: time.Millisecond,
-				Notify: func(attempt int, delay time.Duration) {
+				Notify: func(_ context.Context, attempt int, delay time.Duration, _ error) error {
 					if attempt != len(delays)+1 {
 						t.Fatalf("retry number = %d", attempt)
 					}
@@ -44,6 +44,7 @@ func TestRetryClient(t *testing.T) {
 					if tc.cancel {
 						cancel()
 					}
+					return nil
 				},
 				Client: retryFixture(func(_ context.Context, _ Request, onText func(string) error) (Result, error) {
 					attempts++

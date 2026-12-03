@@ -154,11 +154,21 @@ func (v *transcript) event(e agent.Event, secrets []string) error {
 	case agent.ToolFinished:
 		v.endText()
 		v.tool(e.Outcome, secrets)
+		v.toolImages(e.Outcome)
 	case agent.RunFinished:
 		v.endText()
 		fmt.Fprintln(v.out)
 	}
 	return nil
+}
+
+func (v *transcript) toolImages(out *model.Outcome) {
+	if v.onImage == nil {
+		return
+	}
+	for i := range out.Images {
+		v.onImage(model.Block{Attachment: terminalText(out.Name) + " result", Image: &out.Images[i]})
+	}
 }
 
 func (v *transcript) tool(out *model.Outcome, secrets []string) {
@@ -266,6 +276,7 @@ func (v *transcript) savedRecord(record session.Record) {
 		outcome := *record.Outcome
 		outcome.Name = record.ToolName
 		v.tool(&outcome, nil)
+		v.toolImages(&outcome)
 		if record.Message != nil && v.onImage != nil {
 			for _, b := range record.Message.Blocks {
 				if b.Image != nil {

@@ -59,13 +59,15 @@ const (
 )
 
 type Outcome struct {
-	ID         string     `json:"-"`
-	Name       string     `json:"-"`
-	Status     ToolStatus `json:"status"`
-	Output     string     `json:"output"`
-	ExitCode   *int       `json:"exit_code,omitempty"`
-	DurationMS int64      `json:"duration_ms,omitempty"`
-	Truncated  bool       `json:"truncated,omitempty"`
+	ID         string          `json:"-"`
+	Name       string          `json:"-"`
+	Status     ToolStatus      `json:"status"`
+	Output     string          `json:"output"`
+	ExitCode   *int            `json:"exit_code,omitempty"`
+	DurationMS int64           `json:"duration_ms,omitempty"`
+	Truncated  bool            `json:"truncated,omitempty"`
+	Images     []Image         `json:"images,omitempty"`
+	Details    json.RawMessage `json:"details,omitempty"`
 }
 
 type Message struct {

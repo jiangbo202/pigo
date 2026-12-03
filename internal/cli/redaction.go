@@ -106,10 +106,14 @@ func redactEvent(event agent.Event, secrets []string) agent.Event {
 		message.ReplayKey = [32]byte{}
 		event.Message = &message
 	}
+	redactOutcome := func(outcome *model.Outcome) {
+		*outcome = (session.Service{Secrets: secrets}).RedactOutcome(*outcome)
+	}
 	if event.Outcome != nil {
-		event.Outcome.Output = redact(event.Outcome.Output, secrets)
-		event.Outcome.Name = redact(event.Outcome.Name, secrets)
-		event.Outcome.ID = redact(event.Outcome.ID, secrets)
+		redactOutcome(event.Outcome)
+	}
+	for i := range event.ToolResults {
+		redactOutcome(&event.ToolResults[i])
 	}
 	if event.Err != nil && redact(event.Err.Error(), secrets) != event.Err.Error() {
 		event.Err = safeEventError{message: redact(event.Err.Error(), secrets), original: event.Err}

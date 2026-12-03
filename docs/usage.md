@@ -18,11 +18,21 @@ Pigo CLI 默认直接执行模型请求的 Bash 命令。用 `pigo --allow-bash=
 
 已有会话按工作目录保存在 `~/.pigo/agent/sessions/`。要临时运行，可加 `--no-session`。
 
+在 `/tree` 里选中旧用户消息，会回到该消息之前，并把原文放回输入框。编辑后发送即可在同一会话创建新分支。选中助手消息时，从该回复之后继续。选用 `Switch with summary` 可以把离开分支的摘要带到目标位置。会话树切换对话历史，磁盘上的工作区文件保留当前状态。
+
+从 `/tree` 查到消息 ID 后，可用 `/context-edit ID TEXT` 替换当前分支发给模型的内容，或用 `/context-edit ID --omit` 隐藏该消息。原始消息保留在会话记录里。RPC 对应 `session/context_edit`，参数为 `id` 和 `text`，`text: null` 表示隐藏。`/import PATH` 导入 Pi v3 会话时会保留上下文编辑和压缩保留边界。
+
 任务默认没有固定的模型轮数或总时长上限。可在 `settings.json` 的 `limits` 对象中设置 `turns` 或 `seconds`。工具调用次数和输出大小各有独立上限。
 
 模型 HTTP 请求默认在连续 5 分钟没有收到响应数据时超时。限流、供应商过载和连接中断等暂时性错误，在本次请求尚未输出内容时默认最多重试 3 次，依次等待 2、4、8 秒，并遵守不超过 60 秒的 `Retry-After`。已完成的工具不会重跑。可在 `settings.json` 用 `httpIdleTimeoutMs` 设置空闲超时，`0` 表示关闭。`retry` 对象可设置 `enabled`、`maxRetries` 和 `baseDelayMs`，实际值可用 `pigo --show-config` 查看。
 
-自动压缩在每次模型请求前检查上下文。任务内已有供应商用量时，Pigo 用该用量加上后续消息的估算值。接近上限时，Pigo 可以把当前任务较早的完整工具调用批次压成摘要，保留最近的调用及结果。历史仍可从会话记录查看。供应商明确报告上下文溢出且本次请求尚未输出内容时，Pigo 会尝试压缩并重试一次。可在 `/settings` 中调整自动压缩，或用 `/compact` 手动压缩。
+自动压缩在每次模型请求前检查上下文。任务内已有供应商用量时，Pigo 用该用量加上后续消息的估算值。接近上限时，从最新消息往回按 token 预算保留原文，默认目标为 20,000 token，可通过 `settings.json` 的 `compaction.keepRecentTokens` 调整。小窗口会自动降低保留目标，工具调用及其结果始终一起保留或压缩。
+
+较早的历史会压成结构化摘要，记录目标、约束、进度、相关文件、验证结果和下一步。后续压缩会更新已有摘要，原始历史仍可从会话记录查看。摘要长度由模型输出上限和可用上下文决定。供应商明确报告上下文溢出且本次请求尚未输出内容时，Pigo 会尝试压缩并重试一次。可在 `/settings` 中调整自动压缩，或用 `/compact` 手动压缩。
+
+系统提示和工具定义发生变更时，Pigo 会在当前分支保存快照。JSONL 导出的 `prompt_snapshot` 记录和 RPC 的 `session/snapshot` 可用于查看历史配置。恢复分支后，新请求使用当前系统提示和工具权限。
+
+工具返回的图片与原工具调用一起保存，可在终端历史和 HTML 导出中查看。支持图片输入的模型可以读取这些图片。JSON 和 RPC 的 `tool_finished` 事件随工具结果发送图片和结构化详情。
 
 ## 从脚本和程序调用
 
@@ -34,3 +44,11 @@ pigo --mode json --no-session -p '用一句话介绍 Pigo'
 ```
 
 可通过 stdio RPC 管理运行与会话，或通过 Go SDK 在程序内使用 Pigo。 [RPC 客户端示例](../examples/rpc_client.py) · [架构与任务时序](architecture.md)
+
+### 运行事件
+
+JSON、RPC 和 Go SDK 通过会话 ID、运行 ID、轮次 ID 和递增的 `seq` 关联同一任务。`turn_finished` 表示模型回复已完成。随后的 `turn_completed` 表示这一轮的工具结果已记录，并附带 `tool_results`。没有工具调用时，`turn_completed` 紧跟模型回复。中途失败或取消的轮次可能缺少 `turn_completed`，运行结果以 `run_finished` 为准。
+
+`compaction_started` 在发出摘要请求前发布，`compaction_finished` 报告摘要保存成功或失败、取消等结果。`compaction.reason` 为 `manual`、`threshold` 或 `overflow`。单独运行 `--compact` 时，压缩事件使用自己的运行 ID。`retry_scheduled` 带原因、重试次数、上限及等待毫秒数，覆盖暂时性故障和压缩后的溢出恢复。
+
+RPC 的 `session/idle` 在当前操作结束且没有自动接续的跟进任务时发送。`pending_count` 提供仍在等待用户处理的队列条数，例如取消后留下的消息。

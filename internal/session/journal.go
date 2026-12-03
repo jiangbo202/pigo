@@ -30,19 +30,21 @@ const (
 type Kind string
 
 const (
-	User          Kind = "user"
-	Steering      Kind = "steering"
-	Assistant     Kind = "assistant"
-	Intent        Kind = "tool_intent"
-	ToolResult    Kind = "tool_result"
-	End           Kind = "run_end"
-	Model         Kind = "model"
-	Summary       Kind = "summary"
-	Select        Kind = "select"
-	Shell         Kind = "direct_shell"
-	Name          Kind = "session_name"
-	Label         Kind = "label"
-	BranchSummary Kind = "branch_summary"
+	User             Kind = "user"
+	Steering         Kind = "steering"
+	Assistant        Kind = "assistant"
+	Intent           Kind = "tool_intent"
+	ToolResult       Kind = "tool_result"
+	End              Kind = "run_end"
+	Model            Kind = "model"
+	Summary          Kind = "summary"
+	Select           Kind = "select"
+	Shell            Kind = "direct_shell"
+	Name             Kind = "session_name"
+	Label            Kind = "label"
+	BranchSummary    Kind = "branch_summary"
+	ContextEdit      Kind = "context_edit"
+	PromptCheckpoint Kind = "prompt_snapshot"
 )
 
 type Header struct {
@@ -53,30 +55,32 @@ type Header struct {
 }
 
 type Record struct {
-	TargetID   string         `json:"target_id,omitempty"`
-	ID         string         `json:"id"`
-	Parent     string         `json:"parent_id"`
-	Kind       Kind           `json:"type"`
-	At         time.Time      `json:"time"`
-	Message    *model.Message `json:"message,omitempty"`
-	Fast       bool           `json:"fast,omitempty"`
-	Thinking   model.Thinking `json:"thinking,omitempty"`
-	Usage      *model.Usage   `json:"usage,omitempty"`
-	CallID     string         `json:"tool_call_id,omitempty"`
-	ToolName   string         `json:"tool_name,omitempty"`
-	Outcome    *model.Outcome `json:"outcome,omitempty"`
-	Value      string         `json:"value,omitempty"`
-	Workspace  string         `json:"workspace,omitempty"`
-	RunID      string         `json:"run_id,omitempty"`
-	Compaction *Compaction    `json:"compaction,omitempty"`
+	TargetID       string          `json:"target_id,omitempty"`
+	ID             string          `json:"id"`
+	Parent         string          `json:"parent_id"`
+	Kind           Kind            `json:"type"`
+	At             time.Time       `json:"time"`
+	Message        *model.Message  `json:"message,omitempty"`
+	Fast           bool            `json:"fast,omitempty"`
+	Thinking       model.Thinking  `json:"thinking,omitempty"`
+	Usage          *model.Usage    `json:"usage,omitempty"`
+	CallID         string          `json:"tool_call_id,omitempty"`
+	ToolName       string          `json:"tool_name,omitempty"`
+	Outcome        *model.Outcome  `json:"outcome,omitempty"`
+	Value          string          `json:"value,omitempty"`
+	Workspace      string          `json:"workspace,omitempty"`
+	RunID          string          `json:"run_id,omitempty"`
+	Compaction     *Compaction     `json:"compaction,omitempty"`
+	PromptSnapshot *PromptSnapshot `json:"prompt_snapshot,omitempty"`
 }
 
 type Compaction struct {
-	Version int    `json:"version"`
-	From    string `json:"from"`
-	Through string `json:"through"`
-	Model   string `json:"model"`
-	Text    string `json:"text"`
+	Version   int    `json:"version"`
+	From      string `json:"from"`
+	Through   string `json:"through"`
+	Model     string `json:"model"`
+	Text      string `json:"text"`
+	FirstKept string `json:"first_kept,omitempty"`
 }
 
 type position struct {
@@ -390,7 +394,7 @@ func (j *Journal) validate(rec Record) (position, error) {
 			return p, nil
 		}
 	case ToolResult:
-		if pending && rec.CallID == p.calls[p.next].ID && rec.ToolName == p.calls[p.next].Name && rec.Outcome != nil && validStatus(rec.Outcome.Status) && (rec.Message == nil || validUserMessage(rec.Message)) {
+		if pending && rec.CallID == p.calls[p.next].ID && rec.ToolName == p.calls[p.next].Name && rec.Outcome != nil && validStatus(rec.Outcome.Status) && rec.Outcome.ValidPayload() && (rec.Message == nil || validUserMessage(rec.Message)) {
 			if rec.Outcome.Status == model.ToolOK && !p.intent {
 				break
 			}
@@ -412,6 +416,14 @@ func (j *Journal) validate(rec Record) (position, error) {
 		}
 	case Summary:
 		if !pending && j.validCompaction(rec.Compaction) {
+			return p, nil
+		}
+	case PromptCheckpoint:
+		if !pending && rec.PromptSnapshot.valid() {
+			return p, nil
+		}
+	case ContextEdit:
+		if j.validContextEdit(rec) {
 			return p, nil
 		}
 	case Label:
@@ -473,7 +485,7 @@ func (j *Journal) checkpoint(id string) bool {
 		return true
 	}
 	switch j.nodes[id].Kind {
-	case User, Steering, Assistant, ToolResult, End, BranchSummary, Model, Summary, Shell:
+	case User, Steering, Assistant, ToolResult, End, BranchSummary, Model, Summary, Shell, ContextEdit, PromptCheckpoint:
 		return true
 	}
 	return false
@@ -502,9 +514,13 @@ func (j *Journal) positionAt(id string) (position, error) {
 }
 
 func (j *Journal) Branch(id string) error {
-	if !j.checkpoint(id) || j.nodes[id].Kind == Model || j.nodes[id].Kind == Summary || j.nodes[id].Kind == Shell {
+	if !j.treeCheckpoint(id) {
 		return errors.New("choose a message or checkpoint ID from /tree, or root")
 	}
+	return j.selectBranch(id)
+}
+
+func (j *Journal) selectBranch(id string) error {
 	if err := j.append(Record{Kind: Select, Value: id}); err != nil {
 		return err
 	}

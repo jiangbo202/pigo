@@ -20,7 +20,7 @@ import (
 )
 
 const Version = 1
-const maxFrame = 128 << 10
+const maxFrame = 2 << 20
 
 var ErrBashApproval = errors.New("invalid Bash approval extension")
 

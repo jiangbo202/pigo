@@ -44,6 +44,7 @@ var builtInSlashCommands = []slashCommand{
 	{"/session", "Show the current session ID"},
 	{"/scoped-models", "Choose models for Ctrl+P"},
 	{"/tree", "Browse conversation checkpoints"},
+	{"/context-edit", "Replace or omit a message in model context"},
 }
 
 func (m *screen) updateCompletion() {

@@ -2,8 +2,9 @@ package session
 
 import (
 	"errors"
-	"github.com/jiangbo202/pigo/internal/model"
 	"strings"
+
+	"github.com/jiangbo202/pigo/internal/model"
 )
 
 type TreeEntry struct {
@@ -32,7 +33,7 @@ func (j *Journal) Tree(filter string) []TreeEntry {
 			parent = rootID
 		}
 		nearest[rec.ID] = parent
-		if !j.checkpoint(rec.ID) || rec.Kind == Model || rec.Kind == Summary || rec.Kind == Shell {
+		if !j.treeCheckpoint(rec.ID) {
 			continue
 		}
 		if filter == "user" && rec.Kind != User && rec.Kind != Steering {
@@ -85,6 +86,29 @@ func (j *Journal) AddBranchSummary(from, text string, usage *model.Usage) error 
 }
 
 func (j *Journal) Head() string { return j.head }
+
+func (j *Journal) treeCheckpoint(id string) bool {
+	kind := j.nodes[id].Kind
+	return j.checkpoint(id) && kind != Model && kind != Summary && kind != Shell && kind != ContextEdit && kind != PromptCheckpoint
+}
+
+// NavigateTree switches to an entry, or to its parent when editing a user message.
+func (j *Journal) NavigateTree(id string) (draft string, err error) {
+	if !j.treeCheckpoint(id) {
+		return "", errors.New("choose a message or checkpoint ID from /tree, or root")
+	}
+	if id == j.head {
+		return "", nil
+	}
+	kind := j.nodes[id].Kind
+	if kind == User || kind == Steering {
+		id, draft, err = j.ForkPoint(id)
+		if err != nil {
+			return "", err
+		}
+	}
+	return draft, j.selectBranch(id)
+}
 
 // ForkPoint returns the position before a selected user message and its draft.
 func (j *Journal) ForkPoint(id string) (string, string, error) {

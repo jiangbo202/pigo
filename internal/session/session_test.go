@@ -45,6 +45,38 @@ func must(t *testing.T, err error) {
 	}
 }
 
+func TestNavigateTreeEditsUserMessageWithinSameSession(t *testing.T) {
+	j := NewMemory(t.TempDir())
+	must(t, j.RecordModel("fake/model"))
+	modelCheckpoint := j.Head()
+	oldHead := complete(t, j, "old question\nwith a second line", "old reply")
+	var userID, assistantID string
+	for _, entry := range j.Tree("all") {
+		switch entry.Kind {
+		case User:
+			userID = entry.ID
+		case Assistant:
+			assistantID = entry.ID
+		}
+	}
+	draft, err := j.NavigateTree(userID)
+	must(t, err)
+	if draft != "old question\nwith a second line" || j.Head() != modelCheckpoint || len(j.Messages()) != 0 {
+		t.Fatalf("draft = %q, head = %q, history = %+v", draft, j.Head(), j.Messages())
+	}
+	newHead := complete(t, j, "edited question", "new reply")
+	draft, err = j.NavigateTree(assistantID)
+	must(t, err)
+	if draft != "" || !strings.Contains(transcript(j.Messages()), "old reply") || strings.Contains(transcript(j.Messages()), "new reply") {
+		t.Fatalf("assistant navigation selected the wrong history, draft = %q, history = %+v", draft, j.Messages())
+	}
+	for _, head := range []string{oldHead, newHead} {
+		if _, err := j.NavigateTree(head); err != nil {
+			t.Fatalf("original and edited branches must both be reachable: %v", err)
+		}
+	}
+}
+
 func TestJournalPersistenceBranchAndIndex(t *testing.T) {
 	root, dir := t.TempDir(), filepath.Join(t.TempDir(), "sessions")
 	j, err := Create(dir, root)

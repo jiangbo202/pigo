@@ -2,7 +2,6 @@ package agent
 
 import (
 	"context"
-	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,14 +16,18 @@ import (
 type EventType string
 
 const (
-	RunStarted   EventType = "run_started"
-	TurnStarted  EventType = "turn_started"
-	TextDelta    EventType = "text_delta"
-	TurnFinished EventType = "turn_finished"
-	Steered      EventType = "steered"
-	ToolStarted  EventType = "tool_started"
-	ToolFinished EventType = "tool_finished"
-	RunFinished  EventType = "run_finished"
+	RunStarted         EventType = "run_started"
+	TurnStarted        EventType = "turn_started"
+	TextDelta          EventType = "text_delta"
+	TurnFinished       EventType = "turn_finished"
+	TurnCompleted      EventType = "turn_completed"
+	Steered            EventType = "steered"
+	ToolStarted        EventType = "tool_started"
+	ToolFinished       EventType = "tool_finished"
+	CompactionStarted  EventType = "compaction_started"
+	CompactionFinished EventType = "compaction_finished"
+	RetryScheduled     EventType = "retry_scheduled"
+	RunFinished        EventType = "run_finished"
 )
 
 type RunStatus string
@@ -37,20 +40,35 @@ const (
 )
 
 type Event struct {
-	Type       EventType
-	SessionID  string
-	RunID      string
-	TurnID     string
-	ToolCallID string
-	ToolName   string
-	Seq        int
-	Text       string
-	Status     RunStatus
-	Usage      *model.Usage
-	Message    *model.Message
-	Outcome    *model.Outcome
-	Err        error
-	Detail     string
+	Type        EventType
+	SessionID   string
+	RunID       string
+	TurnID      string
+	ToolCallID  string
+	ToolName    string
+	Seq         int
+	Text        string
+	Status      RunStatus
+	Usage       *model.Usage
+	Message     *model.Message
+	Outcome     *model.Outcome
+	ToolResults []model.Outcome
+	Retry       *RetryInfo
+	Compaction  *CompactionInfo
+	Err         error
+	Detail      string
+}
+
+type RetryInfo struct {
+	Attempt, MaxRetries int
+	Delay               time.Duration
+	Reason              string
+}
+
+type CompactionInfo struct {
+	Reason               string `json:"reason"`
+	EstimatedInputTokens int    `json:"estimated_input_tokens"`
+	ContextWindow        int    `json:"context_window"`
 }
 
 // Observer receives events in order with synchronous backpressure. It should
@@ -92,33 +110,13 @@ func WithRunTimeout(parent context.Context, duration time.Duration) (context.Con
 func (r Runner) Run(parent context.Context, sessionID string, request model.Request) (final model.Result, err error) {
 	ctx, cancel := WithRunTimeout(parent, r.Limits.Duration)
 	defer cancel()
-	if sessionID == "" {
-		sessionID = rand.Text()
-	}
-	runID := rand.Text()
-	seq := 0
-	emit := func(ctx context.Context, event Event) error {
-		seq++
-		event.Seq, event.SessionID, event.RunID = seq, sessionID, runID
-		if r.Observe != nil {
-			return r.Observe(ctx, event)
-		}
-		return nil
-	}
+	ctx, runID := WithEventStream(ctx, sessionID, r.Observe)
+	emit := EmitEvent
 	defer func() {
 		if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == context.DeadlineExceeded && parent.Err() == nil {
 			err = fmt.Errorf("task exceeded its time limit (%s): %w", r.Limits.Duration, err)
 		}
-		status := Succeeded
-		switch {
-		case errors.Is(err, context.Canceled):
-			status = Canceled
-		case errors.Is(err, context.DeadlineExceeded):
-			status = TimedOut
-		case err != nil:
-			status = Failed
-		}
-		endErr := emit(context.WithoutCancel(ctx), Event{Type: RunFinished, Status: status, Err: err})
+		endErr := emit(context.WithoutCancel(ctx), Event{Type: RunFinished, Status: StatusForError(err), Err: err})
 		if endErr != nil {
 			err = errors.Join(err, endErr)
 		}
@@ -143,6 +141,7 @@ func (r Runner) Run(parent context.Context, sessionID string, request model.Requ
 			return model.Result{}, err
 		}
 		turnID := fmt.Sprintf("%s/%d", runID, turn)
+		turnCtx := context.WithValue(ctx, eventTurnKey{}, turnID)
 		var steering []string
 		if r.PollSteering != nil {
 			steering = r.PollSteering()
@@ -175,7 +174,7 @@ func (r Runner) Run(parent context.Context, sessionID string, request model.Requ
 		input := request
 		if r.PrepareTurn != nil {
 			var err error
-			input, err = r.PrepareTurn(ctx, request)
+			input, err = r.PrepareTurn(turnCtx, request)
 			if err != nil {
 				return model.Result{}, err
 			}
@@ -195,7 +194,7 @@ func (r Runner) Run(parent context.Context, sessionID string, request model.Requ
 			if onReasoning := input.OnReasoning; onReasoning != nil {
 				input.OnReasoning = func(value string) error { return forward(value, onReasoning) }
 			}
-			return r.Model.Stream(ctx, r.Key, input, func(text string) error {
+			return r.Model.Stream(turnCtx, r.Key, input, func(text string) error {
 				return forward(text, func(value string) error {
 					return emit(ctx, Event{Type: TextDelta, TurnID: turnID, Text: value})
 				})
@@ -204,9 +203,14 @@ func (r Runner) Run(parent context.Context, sessionID string, request model.Requ
 		response, err := stream(input)
 		if ctx.Err() == nil && streamed == 0 && !retriedOverflow && r.RecoverOverflow != nil && errors.Is(err, model.ErrContextOverflow) {
 			retriedOverflow = true
-			retry, recoveryErr := r.RecoverOverflow(ctx, request, input)
+			retry, recoveryErr := r.RecoverOverflow(turnCtx, request, input)
 			if recoveryErr != nil {
 				return model.Result{}, errors.Join(err, recoveryErr)
+			}
+			if publishErr := emit(turnCtx, Event{Type: RetryScheduled, Retry: &RetryInfo{
+				Attempt: 1, MaxRetries: 1, Reason: "context_overflow",
+			}, Err: err}); publishErr != nil {
+				return model.Result{}, publishErr
 			}
 			response, err = stream(retry)
 		}
@@ -229,6 +233,9 @@ func (r Runner) Run(parent context.Context, sessionID string, request model.Requ
 		}
 		turnLimitReached := turn == r.Limits.Turns
 		if len(calls) == 0 {
+			if err := emit(turnCtx, Event{Type: TurnCompleted}); err != nil {
+				return model.Result{}, err
+			}
 			if !turnLimitReached && r.hasSteering() {
 				request.Messages = append(request.Messages, response.Message)
 				continue
@@ -245,6 +252,7 @@ func (r Runner) Run(parent context.Context, sessionID string, request model.Requ
 			return model.Result{}, fmt.Errorf("%w: tool calls without an enabled tool set", model.ErrProtocol)
 		}
 		request.Messages = append(request.Messages, response.Message)
+		results := make([]model.Outcome, 0, len(calls))
 		for _, call := range calls {
 			if err := ctx.Err(); err != nil {
 				return model.Result{}, err
@@ -277,6 +285,11 @@ func (r Runner) Run(parent context.Context, sessionID string, request model.Requ
 					result = action.Apply(ctx)
 				}
 			}
+			if !result.ValidPayload() {
+				result.Status = model.ToolFailed
+				result.Output += "\nTool returned invalid or oversized images or details."
+				result.Images, result.Details = nil, nil
+			}
 			result.ID, result.Name = call.ID, call.Name
 			snapshot := result
 			if err := emit(context.WithoutCancel(ctx), Event{
@@ -291,6 +304,10 @@ func (r Runner) Run(parent context.Context, sessionID string, request model.Requ
 				return model.Result{}, err
 			}
 			request.Messages = append(request.Messages, model.Message{Role: model.ToolResult, Outcome: &result})
+			results = append(results, result)
+		}
+		if err := emit(turnCtx, Event{Type: TurnCompleted, ToolResults: results}); err != nil {
+			return model.Result{}, err
 		}
 	}
 }

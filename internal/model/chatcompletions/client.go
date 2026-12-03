@@ -131,20 +131,39 @@ func (c *Client) Stream(ctx context.Context, key string, request model.Request, 
 			payload.ServiceTier = "priority"
 		}
 	}
+	var toolImages []map[string]any
+	flushToolImages := func() {
+		if len(toolImages) != 0 {
+			parts := toolImages
+			payload.Messages = append(payload.Messages, chatMessage{Role: model.User, ImageContent: &parts})
+			toolImages = nil
+		}
+	}
 	for _, message := range request.Messages {
 		if message.Role == model.ToolResult {
 			if message.Outcome == nil || message.Outcome.ID == "" {
 				return model.Result{}, fmt.Errorf("%w: incomplete tool result", model.ErrProtocol)
 			}
-			content, err := json.Marshal(message.Outcome)
+			outcome := message.Outcome
+			content, err := outcome.WireText()
 			if err != nil {
 				return model.Result{}, fmt.Errorf("encode tool result: %w", err)
 			}
 			payload.Messages = append(payload.Messages, chatMessage{
-				Role: "tool", ToolCallID: message.Outcome.ID, Content: string(content),
+				Role: "tool", ToolCallID: outcome.ID, Content: content,
 			})
+			if len(outcome.Images) != 0 {
+				toolImages = append(toolImages, map[string]any{"type": "text", "text": "Images from tool result " + outcome.Name + " (" + outcome.ID + ")"})
+				for _, image := range outcome.Images {
+					if !image.Valid() {
+						return model.Result{}, model.ErrProtocol
+					}
+					toolImages = append(toolImages, map[string]any{"type": "image_url", "image_url": map[string]string{"url": image.DataURL()}})
+				}
+			}
 			continue
 		}
+		flushToolImages()
 		var content strings.Builder
 		var calls []chatCall
 		var parts []map[string]any
@@ -180,6 +199,7 @@ func (c *Client) Stream(ctx context.Context, key string, request model.Request, 
 		}
 		payload.Messages = append(payload.Messages, encoded)
 	}
+	flushToolImages()
 	for _, tool := range request.Tools {
 		encoded := chatTool{Type: "function"}
 		encoded.Function.Name = tool.Name

@@ -134,9 +134,21 @@ func TestAutomaticCompactionRetainsHistoryAndRejectsLongSummary(t *testing.T) {
 		})
 		c := Context{Window: 640, ModelName: "fake/model", Selection: model.Selection{Client: client}, Service: s}
 		original := transcript(j.Messages())
-		prepared, err := c.Prepare(t.Context(), req)
+		var events []agent.Event
+		ctx, _ := agent.WithEventStream(t.Context(), j.Header.ID, func(_ context.Context, event agent.Event) error {
+			events = append(events, event)
+			if event.Type == agent.CompactionFinished && event.Status == agent.Succeeded && j.nodes[j.head].Kind != Summary {
+				t.Fatal("compaction completion was published before summary persistence")
+			}
+			return nil
+		})
+		prepared, err := c.Prepare(ctx, req)
 		if n != 1 {
 			t.Fatalf("number of summary requests = %d, error = %v", n, err)
+		}
+		if len(events) != 2 || events[0].Type != agent.CompactionStarted || events[0].Compaction.Reason != "threshold" ||
+			events[1].Type != agent.CompactionFinished || events[1].Status != agent.StatusForError(err) {
+			t.Fatalf("unexpected compaction events: %+v", events)
 		}
 		if tooLong {
 			if !errors.Is(err, ErrContextBudget) || transcript(j.Messages()) != original {
@@ -186,6 +198,49 @@ func TestRepeatedCompactionStaysOnItsBranch(t *testing.T) {
 	if !strings.Contains(text, "COMMON") || !strings.Contains(text, "RIGHT") ||
 		strings.Contains(text, "LEFT") || strings.Contains(text, "summary") {
 		t.Fatalf("the left summary leaked into the right branch: %s", text)
+	}
+}
+
+func TestCompactionKeepsRecentTextByTokenBudget(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		keep       int
+		keepMiddle bool
+	}{
+		{name: "retain two recent turns", keep: 1050, keepMiddle: true},
+		{name: "retain one recent turn", keep: 650},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			j := NewMemory(t.TempDir())
+			old := complete(t, j, "OLDEST "+strings.Repeat("o", 3900), "first reply")
+			middle := complete(t, j, "MIDDLE "+strings.Repeat("m", 1400), "second reply")
+			complete(t, j, "NEWEST "+strings.Repeat("n", 1200), "third reply")
+			client := fakeClient(func(_ context.Context, request model.Request) (model.Result, error) {
+				if request.OutputTokens <= 768 || request.OutputTokens > 4096 {
+					t.Fatalf("summary budget should follow the model: %d", request.OutputTokens)
+				}
+				if system := request.Messages[0].Blocks[0].Value; !strings.Contains(system, "Files read or changed") || !strings.Contains(system, "Verification and open issues") {
+					t.Fatalf("missing structured summary instructions: %s", system)
+				}
+				history := transcript(request.Messages[1:])
+				if !strings.Contains(history, "OLDEST") || strings.Contains(history, "NEWEST") || strings.Contains(history, "MIDDLE") == tc.keepMiddle {
+					t.Fatalf("wrong messages selected for summarization")
+				}
+				return assistant("## Goal and constraints\nKeep working on the original task."), nil
+			})
+			c := Context{
+				Window: 16000, KeepRecentTokens: tc.keep, ModelName: "fake/model", Service: Service{Journal: j},
+				Selection: model.Selection{Client: client, Model: model.Metadata{MaxOutputTokens: 4096}},
+			}
+			must(t, c.Compact(t.Context(), model.Request{ModelID: "fake", OutputTokens: 200}))
+			want := middle
+			if tc.keepMiddle {
+				want = old
+			}
+			if summary := j.nodes[j.Head()].Compaction; summary == nil || summary.Through != want {
+				t.Fatalf("summary = %+v, want compression through %s", summary, want)
+			}
+		})
 	}
 }
 

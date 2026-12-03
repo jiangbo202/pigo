@@ -20,6 +20,7 @@ type Settings struct {
 	ImagePreview        string
 	ImageWidth          int
 	AutoCompact         bool
+	KeepRecentTokens    int
 	Theme               string
 	WheelLines          int
 	Scrollbar           bool
@@ -50,7 +51,7 @@ type Settings struct {
 func LoadSettings(agentDir string, workspace Workspace, env func(string) string, defaultModel string) (Settings, []string, error) {
 	s := Settings{
 		SteeringMode: "all", FollowUpMode: "one-at-a-time", TUIMode: "fullscreen", ImagePreview: "auto", ImageWidth: 80, AutoCompact: true, Theme: "default", WheelLines: 3, AutocompleteItems: 4,
-		Model: defaultModel, MaxToolCalls: 24,
+		Model: defaultModel, MaxToolCalls: 24, KeepRecentTokens: 20000,
 		Bash:           true,
 		MaxOutputBytes: 512 << 10, HTTPIdleTimeout: 5 * time.Minute,
 		RetryEnabled: true, MaxRetries: 3, RetryBaseDelay: 2 * time.Second,
@@ -193,7 +194,7 @@ func (s *Settings) apply(data string, source string, project bool, warnings *[]s
 			if err := s.set(field, value, source); err != nil {
 				return err
 			}
-		case "limits", "permissions", "retry":
+		case "limits", "permissions", "retry", "compaction":
 			if project && field == "permissions" {
 				*warnings = append(*warnings, fmt.Sprintf("%s: project permissions ignored", source))
 				continue
@@ -238,6 +239,8 @@ func (s *Settings) set(field string, data json.RawMessage, source string) error 
 		value = &s.ImageWidth
 	case "autoCompact":
 		value = &s.AutoCompact
+	case "compaction.keepRecentTokens":
+		value = &s.KeepRecentTokens
 	case "theme":
 		value = &s.Theme
 	case "wheelLines":
@@ -352,9 +355,9 @@ func (s *Settings) set(field string, data json.RawMessage, source string) error 
 			}
 		}
 	case "outputTokens", "limits.turns", "limits.toolCalls", "limits.outputBytes", "limits.seconds",
-		"httpIdleTimeoutMs", "retry.maxRetries", "retry.baseDelayMs":
+		"httpIdleTimeoutMs", "retry.maxRetries", "retry.baseDelayMs", "compaction.keepRecentTokens":
 		bounds := map[string]int{"outputTokens": 1 << 20, "limits.turns": 64, "limits.toolCalls": 128, "limits.outputBytes": 4 << 20,
-			"limits.seconds": 1800, "httpIdleTimeoutMs": 1800000, "retry.maxRetries": 10, "retry.baseDelayMs": 60000}
+			"limits.seconds": 1800, "httpIdleTimeoutMs": 1800000, "retry.maxRetries": 10, "retry.baseDelayMs": 60000, "compaction.keepRecentTokens": 1 << 20}
 		minimum := 1
 		switch field {
 		case "limits.seconds", "httpIdleTimeoutMs", "retry.maxRetries", "retry.baseDelayMs":

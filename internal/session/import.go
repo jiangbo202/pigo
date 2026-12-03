@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/jiangbo202/pigo/internal/model"
@@ -174,23 +175,112 @@ func piBlocks(raw json.RawMessage) ([]model.Block, string, error) {
 	return blocks, thinking, nil
 }
 
+func toolResultContent(blocks []model.Block) (string, []model.Image) {
+	var text strings.Builder
+	var images []model.Image
+	for _, block := range blocks {
+		text.WriteString(block.Value)
+		if block.Image != nil {
+			images = append(images, *block.Image)
+		}
+	}
+	return text.String(), images
+}
+
+type piSystemMessage struct {
+	Content      json.RawMessage `json:"content"`
+	Sections     json.RawMessage `json:"sections"`
+	ToolsAdded   []model.Tool    `json:"toolsAdded"`
+	ToolsRemoved []model.Tool    `json:"toolsRemoved"`
+}
+
+func (j *Journal) importPiSystem(message piSystemMessage, full bool) error {
+	var snapshot PromptSnapshot
+	if previous := j.LatestPromptSnapshot(); previous != nil && !full {
+		snapshot = *previous
+		snapshot.Sections = slices.Clone(previous.Sections)
+		snapshot.Tools = slices.Clone(previous.Tools)
+	}
+	if len(message.Content) != 0 {
+		blocks, _, err := piBlocks(message.Content)
+		if err != nil {
+			return err
+		}
+		var parts []string
+		for _, block := range blocks {
+			if block.Value != "" {
+				parts = append(parts, block.Value)
+			}
+		}
+		if len(parts) != 0 {
+			if snapshot.Prompt != "" {
+				snapshot.Prompt += "\n\n"
+			}
+			snapshot.Prompt += strings.Join(parts, "\n")
+		}
+	}
+	if raw := bytes.TrimSpace(message.Sections); len(raw) != 0 && !bytes.Equal(raw, []byte("null")) {
+		// Pi joins sections in declaration order. Keep that order across updates.
+		decoder := json.NewDecoder(bytes.NewReader(raw))
+		if first, err := decoder.Token(); err != nil || first != json.Delim('{') {
+			return errors.New("invalid Pi prompt sections")
+		}
+		for decoder.More() {
+			key, err := decoder.Token()
+			if err != nil {
+				return err
+			}
+			name := key.(string)
+			var value *string
+			if err := decoder.Decode(&value); err != nil {
+				return err
+			}
+			index := slices.IndexFunc(snapshot.Sections, func(s PromptSection) bool { return s.Name == name })
+			switch {
+			case value == nil && index >= 0:
+				snapshot.Sections = slices.Delete(snapshot.Sections, index, index+1)
+			case value != nil && index >= 0:
+				snapshot.Sections[index].Text = *value
+			case value != nil:
+				snapshot.Sections = append(snapshot.Sections, PromptSection{Name: name, Text: *value})
+			}
+		}
+	}
+	for _, tool := range message.ToolsRemoved {
+		snapshot.Tools = slices.DeleteFunc(snapshot.Tools, func(t model.Tool) bool { return t.Name == tool.Name })
+	}
+	for _, tool := range message.ToolsAdded {
+		if index := slices.IndexFunc(snapshot.Tools, func(t model.Tool) bool { return t.Name == tool.Name }); index >= 0 {
+			snapshot.Tools[index] = tool
+		} else {
+			snapshot.Tools = append(snapshot.Tools, tool)
+		}
+	}
+	return j.recordPromptSnapshot(snapshot)
+}
+
 func (j *Journal) importPi(lines [][]byte) error {
 	heads := map[string]string{"": rootID}
+	starts := make(map[string]string)
+	messageIDs := make(map[string]string)
 	var currentModel string
 	var thinking model.Thinking
 	for i, line := range lines {
 		var entry struct {
-			ID       string `json:"id"`
-			Parent   string `json:"parentId"`
-			Type     string `json:"type"`
-			Provider string `json:"provider"`
-			ModelID  string `json:"modelId"`
-			Thinking string `json:"thinkingLevel"`
-			Summary  string `json:"summary"`
-			Target   string `json:"targetId"`
-			Label    string `json:"label"`
-			Name     string `json:"name"`
-			Message  struct {
+			ID            string           `json:"id"`
+			Parent        string           `json:"parentId"`
+			Type          string           `json:"type"`
+			Provider      string           `json:"provider"`
+			ModelID       string           `json:"modelId"`
+			Thinking      string           `json:"thinkingLevel"`
+			Summary       string           `json:"summary"`
+			FirstKept     string           `json:"firstKeptEntryId"`
+			Replacement   json.RawMessage  `json:"replacement"`
+			Target        string           `json:"targetId"`
+			Label         string           `json:"label"`
+			Name          string           `json:"name"`
+			SystemMessage *piSystemMessage `json:"systemMessage"`
+			Message       struct {
 				Usage *struct {
 					Input       int `json:"input"`
 					Output      int `json:"output"`
@@ -206,6 +296,7 @@ func (j *Journal) importPi(lines [][]byte) error {
 				ToolCallID string          `json:"toolCallId"`
 				ToolName   string          `json:"toolName"`
 				IsError    bool            `json:"isError"`
+				Details    json.RawMessage `json:"details"`
 				Command    string          `json:"command"`
 				Output     string          `json:"output"`
 				ExitCode   *int            `json:"exitCode"`
@@ -233,7 +324,9 @@ func (j *Journal) importPi(lines [][]byte) error {
 			if err := j.append(Record{Kind: Select, Value: parent}); err != nil {
 				return err
 			}
+			currentModel, thinking, _ = j.ModelSettings()
 		}
+		start := len(j.entries)
 		switch entry.Type {
 		case "model_change":
 			if _, err := j.Recover(); err != nil {
@@ -254,6 +347,18 @@ func (j *Journal) importPi(lines [][]byte) error {
 				}
 			}
 		case "message":
+			if entry.Message.Role == "system" {
+				var system struct {
+					Message piSystemMessage `json:"message"`
+				}
+				if err := json.Unmarshal(line, &system); err != nil {
+					return err
+				}
+				if err := j.importPiSystem(system.Message, false); err != nil {
+					return fmt.Errorf("Pi system message at line %d: %w", i+2, err)
+				}
+				break
+			}
 			if entry.Message.Role == "bashExecution" {
 				if _, err := j.Recover(); err != nil {
 					return err
@@ -276,7 +381,7 @@ func (j *Journal) importPi(lines [][]byte) error {
 				return fmt.Errorf("Pi message at line %d: %w", i+2, err)
 			}
 			switch entry.Message.Role {
-			case "user", "custom", "system":
+			case "user", "custom":
 				if _, err := j.Recover(); err != nil {
 					return err
 				}
@@ -286,6 +391,7 @@ func (j *Journal) importPi(lines [][]byte) error {
 				if err := (Service{Journal: j}).BeginBlocks(blocks, j.Header.Workspace); err != nil {
 					return err
 				}
+				messageIDs[entry.ID] = j.head
 			case "assistant":
 				if !j.pos.running {
 					if err := (Service{Journal: j}).Begin("[Imported conversation continuation]", j.Header.Workspace); err != nil {
@@ -308,21 +414,14 @@ func (j *Journal) importPi(lines [][]byte) error {
 				if err := j.append(Record{Kind: Assistant, Message: &msg, Usage: usage}); err != nil {
 					return err
 				}
+				messageIDs[entry.ID] = j.head
 				if j.pos.finished {
 					if err := j.append(Record{Kind: End, Value: "succeeded"}); err != nil {
 						return err
 					}
 				}
 			case "toolResult":
-				var text strings.Builder
-				var images []model.Block
-				for _, b := range blocks {
-					if b.Image != nil {
-						images = append(images, b)
-					}
-
-					text.WriteString(b.Value)
-				}
+				text, images := toolResultContent(blocks)
 				status := model.ToolOK
 				if entry.Message.IsError {
 					status = model.ToolFailed
@@ -332,18 +431,60 @@ func (j *Journal) importPi(lines [][]byte) error {
 						return err
 					}
 				}
-				result := model.Outcome{ID: entry.Message.ToolCallID, Name: entry.Message.ToolName, Status: status, Output: text.String()}
-				var attachment *model.Message
-				if len(images) > 0 {
-					attachment = &model.Message{Role: model.User, Blocks: append([]model.Block{{Value: "Images from imported tool result " + result.Name + " (historical data)"}}, images...)}
-				}
-				if err := j.append(Record{Kind: ToolResult, CallID: result.ID, ToolName: result.Name, Outcome: &result, Message: attachment}); err != nil {
+				result := model.Outcome{ID: entry.Message.ToolCallID, Name: entry.Message.ToolName, Status: status, Output: text, Images: images, Details: entry.Message.Details}
+				if err := j.append(Record{Kind: ToolResult, CallID: result.ID, ToolName: result.Name, Outcome: &result}); err != nil {
 					return err
 				}
+				messageIDs[entry.ID] = j.head
 			default:
 				return fmt.Errorf("unsupported Pi message role %q", entry.Message.Role)
 			}
-		case "branch_summary", "compaction":
+		case "context_edit":
+			var replacement *model.Message
+			if !bytes.Equal(bytes.TrimSpace(entry.Replacement), []byte("null")) {
+				var edit struct{ Content json.RawMessage }
+				if json.Unmarshal(entry.Replacement, &edit) != nil || len(edit.Content) == 0 || string(edit.Content) == "null" {
+					return fmt.Errorf("invalid Pi context edit at line %d", i+2)
+				}
+				blocks, reasoning, err := piBlocks(edit.Content)
+				if err != nil {
+					return err
+				}
+				replacement = &model.Message{Blocks: blocks, Reasoning: reasoning}
+			}
+			if err := j.EditContext(messageIDs[entry.Target], replacement); err != nil {
+				return fmt.Errorf("Pi context edit at line %d: %w", i+2, err)
+			}
+		case "compaction":
+			firstKept := messageIDs[entry.FirstKept]
+			if firstKept == "" && entry.FirstKept != "" && entry.FirstKept != entry.ID {
+				firstKept = starts[entry.FirstKept]
+				if firstKept == "" && heads[entry.FirstKept] != "" {
+					previous := heads[entry.FirstKept]
+					for _, record := range j.chain() {
+						if record.Parent == previous {
+							firstKept = record.ID
+							break
+						}
+					}
+				}
+			}
+			if j.pos.intent || j.pos.next < len(j.pos.calls) {
+				if _, err := j.Recover(); err != nil {
+					return err
+				}
+			}
+			if entry.SystemMessage != nil {
+				if err := j.importPiSystem(*entry.SystemMessage, true); err != nil {
+					return fmt.Errorf("Pi compaction system message at line %d: %w", i+2, err)
+				}
+			}
+			if err := j.append(Record{Kind: Summary, Compaction: &Compaction{
+				Version: 3, FirstKept: firstKept, Text: entry.Summary, Model: currentModel,
+			}}); err != nil {
+				return fmt.Errorf("Pi compaction at line %d: %w", i+2, err)
+			}
+		case "branch_summary":
 			if _, err := j.Recover(); err != nil {
 				return err
 			}
@@ -388,12 +529,16 @@ func (j *Journal) importPi(lines [][]byte) error {
 				if err := (Service{Journal: j}).BeginBlocks(blocks, j.Header.Workspace); err != nil {
 					return err
 				}
+				messageIDs[entry.ID] = j.head
 			}
 		case "usage", "custom": // Provider/extension metadata has no executable effect.
 		default:
 			return fmt.Errorf("unsupported Pi entry type %q", entry.Type)
 		}
 		heads[entry.ID] = j.head
+		if len(j.entries) > start && j.head != parent {
+			starts[entry.ID] = j.entries[start].ID
+		}
 	}
 	return nil
 }
