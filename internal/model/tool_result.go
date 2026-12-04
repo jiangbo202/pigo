@@ -1,9 +1,31 @@
 package model
 
-import "encoding/json"
+import (
+	"bytes"
+	"encoding/json"
+	"image"
+)
 
 // ValidPayload bounds the binary and structured parts of a single tool result.
 func (o Outcome) ValidPayload() bool {
+	if !o.ValidPayloadSize() {
+		return false
+	}
+	for _, img := range o.Images {
+		conf, format, err := image.DecodeConfig(bytes.NewReader(img.Data))
+		if err != nil || "image/"+format != img.MediaType || conf.Width <= 0 || conf.Height <= 0 ||
+			conf.Width > 16000 || conf.Height > 16000 || int64(conf.Width)*int64(conf.Height) > 32_000_000 {
+			return false
+		}
+		if _, _, err := image.Decode(bytes.NewReader(img.Data)); err != nil {
+			return false
+		}
+	}
+	return true
+}
+
+// ValidPayloadSize validates historical data without decoding every stored image.
+func (o Outcome) ValidPayloadSize() bool {
 	bytes := 0
 	for _, image := range o.Images {
 		bytes += len(image.Data)

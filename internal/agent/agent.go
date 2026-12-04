@@ -90,6 +90,7 @@ type Runner struct {
 	Limits             Limits
 	Observe            Observer
 	PrepareTurn        func(context.Context, model.Request) (model.Request, error)
+	BeforeRequest      func(model.Request) error
 	RecoverOverflow    func(context.Context, model.Request, model.Request) (model.Request, error)
 	Steering           <-chan string
 	SteeringOneAtATime bool
@@ -191,6 +192,14 @@ func (r Runner) Run(parent context.Context, sessionID string, request model.Requ
 			return send(text)
 		}
 		stream := func(input model.Request) (model.Result, error) {
+			if err := turnCtx.Err(); err != nil {
+				return model.Result{}, err
+			}
+			if r.BeforeRequest != nil {
+				if err := r.BeforeRequest(input); err != nil {
+					return model.Result{}, err
+				}
+			}
 			if onReasoning := input.OnReasoning; onReasoning != nil {
 				input.OnReasoning = func(value string) error { return forward(value, onReasoning) }
 			}

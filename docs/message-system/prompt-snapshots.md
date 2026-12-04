@@ -4,7 +4,7 @@
 
 ## Pigo 如何实现
 
-CLI 依据当前模型、工作区指令和可用工具组装本次任务的系统提示。开始提示前，`RecordPromptSnapshot` 将系统提示、工具名称、描述和参数 Schema 写成一条 `prompt_snapshot`。已知凭据会在入库前脱敏。如果完整内容与当前分支最近的快照相同，就沿用已有记录。
+CLI 依据当前模型、工作区指令和可用工具组装本次任务的系统提示。上下文准备通过后，进入供应商调用前，`RecordPromptSnapshot` 将系统提示、工具名称、描述和参数 Schema 写成一条 `prompt_snapshot`。已知凭据会在入库前脱敏。如果完整内容与当前分支最近的快照相同，就沿用已有记录。
 
 `LatestPromptSnapshot` 从当前分支末端向父节点回溯。切换分支后，可以查看该路径上的最近快照；分叉副本会携带其祖先路径上的快照。原生会话把提示保存在 `prompt`，导入 Pi 会话时还可用 `sections` 保留有序的提示段落。没有快照的旧会话仍可恢复。 [任务入口](../../internal/cli/cli.go) · [快照实现](../../internal/session/prompt_snapshot.go) · [分叉复制](../../internal/session/copy.go)
 

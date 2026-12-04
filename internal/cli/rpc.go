@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"time"
 
@@ -55,7 +56,7 @@ type rpcUpdate struct {
 	journal      *session.Journal
 	operation    string
 	operationErr error
-	draft        string
+	draft        session.Draft
 	worker       *invocation
 }
 
@@ -114,7 +115,12 @@ func (r invocation) rpc(parent context.Context, active *session.Journal) int {
 	success := func(id json.RawMessage, result any) bool { return send(rpcFrame{ID: id, Result: result}) }
 	updates := make(chan rpcUpdate, 16)
 	pending := &messageQueue{}
+	queues := map[string]*messageQueue{}
+	if active != nil {
+		queues[active.Header.ID] = pending
+	}
 	r.pending = pending
+	var draftImages []model.Block
 	var busy context.CancelFunc
 	var approval *rpcApproval
 	var ticket json.RawMessage
@@ -125,6 +131,7 @@ func (r invocation) rpc(parent context.Context, active *session.Journal) int {
 	initialized := false
 	closing := false
 	canceling := false
+	branchInProgress := false
 	defer func() {
 		if busy != nil {
 			busy()
@@ -136,16 +143,27 @@ func (r invocation) rpc(parent context.Context, active *session.Journal) int {
 			}
 		}
 	}()
-	start := func(req rpcRequest, prompt string) {
+	resetRun := func() {
+		history, seq, currentRun, terminal = nil, 0, "", nil
+	}
+	selectQueue := func(previous, id string) {
+		if previous != "" && len(pending.snapshot()) == 0 {
+			delete(queues, previous)
+		}
+		pending = queues[id]
+		if pending == nil {
+			pending = &messageQueue{}
+			queues[id] = pending
+		}
+		r.pending = pending
+	}
+	start := func(req rpcRequest, prompt string, images []model.Block) {
 		runCtx, cancel := context.WithCancel(ctx)
 		busy = cancel
 		canceling = false
 		ticket = req.ID
 		approval = nil
-		currentRun = ""
-		seq = 0
-		history = nil
-		terminal = nil
+		resetRun()
 		if active != nil {
 			sessionID = active.Header.ID
 		} else {
@@ -166,7 +184,7 @@ func (r invocation) rpc(parent context.Context, active *session.Journal) int {
 			}
 		}
 		go func() {
-			result := worker.runPrompt(runCtx, &initial, prompt, false, func(ctx context.Context, call model.ToolCall, preview string) (bool, error) {
+			result := worker.runPromptWithAttachments(runCtx, &initial, prompt, false, func(ctx context.Context, call model.ToolCall, preview string) (bool, error) {
 				wait := &rpcApproval{ID: rand.Text(), Name: redact(call.Name, secrets), Preview: redact(preview, secrets), CallID: redact(call.ID, secrets), Ticket: req.ID, answer: make(chan bool, 1), ctx: ctx}
 				select {
 				case updates <- rpcUpdate{approval: wait}:
@@ -179,7 +197,7 @@ func (r invocation) rpc(parent context.Context, active *session.Journal) int {
 				case <-ctx.Done():
 					return false, ctx.Err()
 				}
-			})
+			}, images)
 			updates <- rpcUpdate{exit: &result, journal: initial}
 		}()
 	}
@@ -232,6 +250,7 @@ func (r invocation) rpc(parent context.Context, active *session.Journal) int {
 					r.fastOverride = update.worker.fastOverride
 				}
 				if update.operation != "" {
+					branchInProgress = false
 					state := map[string]any{"request_id": ticket, "operation": update.operation, "completed": update.operationErr == nil}
 					if active != nil {
 						state["session_id"] = active.Header.ID
@@ -240,12 +259,15 @@ func (r invocation) rpc(parent context.Context, active *session.Journal) int {
 					if update.operationErr != nil {
 						state["error"] = terminalText(update.operationErr.Error())
 					} else {
-						state["draft"] = update.draft
+						resetRun()
+						draftImages = update.draft.Images
+						state["draft"], state["draft_image_count"] = update.draft.Text, len(draftImages)
 					}
 					send(rpcFrame{Method: "session/operation", Params: state})
 				}
 				if active != nil {
 					sessionID = active.Header.ID
+					queues[sessionID] = pending
 				}
 				if terminal != nil {
 					if !send(rpcFrame{Method: "run/event", Params: struct {
@@ -267,7 +289,7 @@ func (r invocation) rpc(parent context.Context, active *session.Journal) int {
 				if !canceling && update.operation == "" {
 					next := pending.take("follow-up", r.settings.FollowUpMode == "all")
 					if len(next) > 0 {
-						start(rpcRequest{ID: json.RawMessage(fmt.Sprintf("%q", "queued-"+next[0].ID))}, queueText(next))
+						start(rpcRequest{ID: json.RawMessage(fmt.Sprintf("%q", "queued-"+next[0].ID))}, queueText(next), nil)
 						continue
 					}
 				}
@@ -319,16 +341,26 @@ func (r invocation) rpc(parent context.Context, active *session.Journal) int {
 					continue
 				}
 				var params struct {
-					Text string `json:"text"`
+					Text           string `json:"text"`
+					UseDraftImages bool   `json:"use_draft_images"`
 				}
-				if !rpcParams(req.Params, &params) || strings.TrimSpace(params.Text) == "" || len(params.Text) > 512<<10 {
+				if !rpcParams(req.Params, &params) || (strings.TrimSpace(params.Text) == "" && !params.UseDraftImages) || len(params.Text) > 512<<10 {
 					methodError(req.ID, "invalid_params", "provide non-empty prompt text of at most 512 KiB")
 					continue
+				}
+				var images []model.Block
+				if params.UseDraftImages {
+					if len(draftImages) == 0 {
+						methodError(req.ID, "invalid_params", "no images in the restored draft")
+						continue
+					}
+					images = draftImages
 				}
 				if !success(req.ID, map[string]bool{"accepted": true}) {
 					return exitRun
 				}
-				start(req, params.Text)
+				draftImages = nil
+				start(req, params.Text, images)
 			case "steer", "follow_up", "queue/add":
 				var params struct {
 					Text string `json:"text"`
@@ -344,8 +376,8 @@ func (r invocation) rpc(parent context.Context, active *session.Journal) int {
 				if req.Method == "follow_up" || params.Kind == "" {
 					params.Kind = "follow-up"
 				}
-				if busy == nil || canceling {
-					methodError(req.ID, "not_running", "queue messages while a task is running")
+				if busy == nil || canceling || branchInProgress {
+					methodError(req.ID, "not_running", "queue messages while a prompt is running")
 					continue
 				}
 				id, err := pending.add(params.Kind, params.Text)
@@ -508,10 +540,7 @@ func (r invocation) rpc(parent context.Context, active *session.Journal) int {
 					busy = cancel
 					canceling = false
 					ticket = req.ID
-					currentRun = ""
-					seq = 0
-					history = nil
-					terminal = nil
+					branchInProgress = true
 					initial := active
 					worker := r
 					worker.Output = io.Discard
@@ -527,9 +556,10 @@ func (r invocation) rpc(parent context.Context, active *session.Journal) int {
 					continue
 				}
 				var err error
-				var draft string
+				var draft session.Draft
+				oldHead, oldSession := active.Head(), active.Header.ID
 				if req.Method == "session/fork" {
-					_, draft, _ = active.ForkPoint(params.ID)
+					_, draft, _ = forkDraft(active, strings.TrimSpace(params.ID))
 				}
 				switch req.Method {
 				case "session/label":
@@ -544,7 +574,17 @@ func (r invocation) rpc(parent context.Context, active *session.Journal) int {
 					continue
 				}
 				sessionID = active.Header.ID
-				success(req.ID, map[string]string{"session_id": sessionID, "head": active.Head(), "draft": draft})
+				if sessionID != oldSession {
+					selectQueue(oldSession, sessionID)
+				}
+				if sessionID != oldSession || active.Head() != oldHead {
+					resetRun()
+					draftImages = nil
+				}
+				if !draft.Empty() {
+					draftImages = draft.Images
+				}
+				success(req.ID, map[string]any{"session_id": sessionID, "head": active.Head(), "draft": draft.Text, "draft_image_count": len(draft.Images)})
 			case "cancel":
 				var params struct {
 					Run string `json:"run_id"`
@@ -612,23 +652,27 @@ func (r invocation) rpc(parent context.Context, active *session.Journal) int {
 						methodError(req.ID, "session_error", err.Error())
 						continue
 					}
+					var oldSession string
 					if active != nil {
+						oldSession = active.Header.ID
 						active.Close()
 					}
 					active = j
+					selectQueue(oldSession, j.Header.ID)
+					draftImages = nil
 					r.modelOverride = ""
 					r.thinkingOverride = ""
 					r.fastOverride = nil
 				}
 				sessionID = params.ID
-				history, seq, currentRun = nil, 0, ""
+				resetRun()
 				success(req.ID, map[string]string{"session_id": sessionID})
 			case "session/snapshot":
 				if sessionID == "" && active != nil {
 					sessionID = active.Header.ID
 				}
 				state := map[string]any{"session_id": sessionID, "run_id": currentRun, "seq": seq, "busy": busy != nil,
-					"events": history, "approval": approval}
+					"events": slices.Clone(history), "approval": approval}
 				if busy == nil && active != nil {
 					secrets := r.secrets("", "")
 					state["messages"] = rpcHistory(active.Messages(), secrets)

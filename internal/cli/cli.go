@@ -308,8 +308,7 @@ type invocation struct {
 	report           *diagnosticReport
 	view             *transcript
 	restoreHistory   func(*session.Journal)
-	restoreDraft     func(text string, keepExisting bool)
-	steering         <-chan string
+	restoreDraft     func(draft session.Draft, keepExisting bool)
 	pending          *messageQueue
 	contextModel     string
 	contextOverhead  int
@@ -643,9 +642,6 @@ func (r *invocation) runPromptWithAttachments(ctx context.Context, active **sess
 			return exitOK
 		}
 	}
-	if err := service.RecordPromptSnapshot(promptText, request.Tools); err != nil {
-		return failRun(err)
-	}
 	if err := service.BeginBlocks(blocks, cwd); err != nil {
 		return failRun(err)
 	}
@@ -659,15 +655,16 @@ func (r *invocation) runPromptWithAttachments(ctx context.Context, active **sess
 	}
 	runner := agent.Runner{
 		Model: redactingClient{Client: selection.Client, secrets: secrets}, Key: key, Tools: registry,
-		Limits:             agent.Limits{Turns: r.settings.MaxTurns, Calls: r.settings.MaxToolCalls, OutputBytes: r.settings.MaxOutputBytes, Duration: r.settings.Timeout},
-		Approve:            r.approval(approve, registry),
-		PrepareTurn:        lifecycle.Prepare,
-		RecoverOverflow:    lifecycle.RecoverOverflow,
-		Steering:           r.steering,
-		SteeringOneAtATime: r.settings.SteeringMode == "one-at-a-time",
-		PollSteering:       r.pollSteering(),
-		PendingSteering:    r.pendingSteering(),
-		Observe:            observe,
+		Limits:      agent.Limits{Turns: r.settings.MaxTurns, Calls: r.settings.MaxToolCalls, OutputBytes: r.settings.MaxOutputBytes, Duration: r.settings.Timeout},
+		Approve:     r.approval(approve, registry),
+		PrepareTurn: lifecycle.Prepare,
+		BeforeRequest: func(input model.Request) error {
+			return service.RecordPromptSnapshot(promptText, input.Tools)
+		},
+		RecoverOverflow: lifecycle.RecoverOverflow,
+		PollSteering:    r.pollSteering(),
+		PendingSteering: r.pendingSteering(),
+		Observe:         observe,
 	}
 	result, err := runner.Run(withBashSession(ctx, journal, modelName, selection.Model.ID, thinking), journal.Header.ID, request)
 	if err != nil {

@@ -40,8 +40,6 @@ func (m *screen) openPreference(line string) (tea.Cmd, bool) {
 	switch {
 	case command == "/editor" && arg == "":
 		return m.externalEditor(), true
-	case command == "/queue" && arg == "":
-		return m.openQueue(), true
 	case command == "/settings" || command == "/setting":
 		return m.openSettings(), true
 	case command == "/scoped-models" && arg == "":

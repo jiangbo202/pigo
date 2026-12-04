@@ -55,7 +55,16 @@ func (s Service) Observe(_ context.Context, event agent.Event) error {
 	case agent.ToolFinished:
 		o := s.RedactOutcome(*event.Outcome)
 		rec := Record{Kind: ToolResult, RunID: event.RunID, CallID: s.clean(o.ID), ToolName: s.clean(o.Name), Outcome: &o}
-		if err := j.append(rec); err != nil {
+		err := j.append(rec)
+		if errors.Is(err, errStorageLimit) {
+			// A host tool can return text larger than one record. Retain its
+			// outcome and exit status even when the payload does not fit.
+			o.Output = "[Tool output omitted: session storage limit]"
+			o.Images, o.Details = nil, nil
+			o.Truncated = true
+			err = j.append(rec)
+		}
+		if err != nil {
 			if j.pos.intent {
 				return fmt.Errorf("tool outcome is unknown; verify the workspace or process before retrying: %w", err)
 			}
@@ -89,14 +98,14 @@ func (j *Journal) finish(runID, status string) ([]string, error) {
 			message = "Tool outcome is unknown; verify the workspace or process before retrying."
 		}
 		warnings = append(warnings, call.Name+" ("+call.ID+"): "+message)
-		if err := j.append(Record{
+		if err := j.appendWithLimit(Record{
 			Kind: ToolResult, RunID: runID, CallID: call.ID, ToolName: call.Name,
 			Outcome: &model.Outcome{Status: model.ToolInterrupted, Output: message},
-		}); err != nil {
+		}, maxRecoveryJournal); err != nil {
 			return warnings, err
 		}
 	}
-	return warnings, j.append(Record{Kind: End, RunID: runID, Value: status})
+	return warnings, j.appendWithLimit(Record{Kind: End, RunID: runID, Value: status}, maxRecoveryJournal)
 }
 
 func (s Service) withEstimatedCost(usage *model.Usage) *model.Usage {
@@ -172,7 +181,7 @@ func (s Service) RedactOutcome(outcome model.Outcome) model.Outcome {
 	outcome.Output = s.clean(outcome.Output)
 	outcome.ID, outcome.Name = s.clean(outcome.ID), s.clean(outcome.Name)
 	outcome.Details = s.redactJSON(outcome.Details)
-	if !outcome.ValidPayload() {
+	if !outcome.ValidPayloadSize() {
 		outcome.Details = nil
 	}
 	return outcome

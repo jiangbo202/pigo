@@ -92,35 +92,62 @@ func (j *Journal) treeCheckpoint(id string) bool {
 	return j.checkpoint(id) && kind != Model && kind != Summary && kind != Shell && kind != ContextEdit && kind != PromptCheckpoint
 }
 
+// Draft holds the editable text and already-captured images of a user message.
+type Draft struct {
+	Text   string
+	Images []model.Block
+}
+
+func (d Draft) Empty() bool { return d.Text == "" && len(d.Images) == 0 }
+
 // NavigateTree switches to an entry, or to its parent when editing a user message.
-func (j *Journal) NavigateTree(id string) (draft string, err error) {
-	if !j.treeCheckpoint(id) {
-		return "", errors.New("choose a message or checkpoint ID from /tree, or root")
+func (j *Journal) NavigateTree(id string) (Draft, error) {
+	target, draft, err := j.navigationTarget(id)
+	if err != nil || id == j.head {
+		return draft, err
 	}
-	if id == j.head {
-		return "", nil
+	return draft, j.selectBranch(target)
+}
+
+// NavigateWithSummary commits both the switch and the summary in one record.
+func (j *Journal) NavigateWithSummary(id, text string, usage *model.Usage) (Draft, error) {
+	target, draft, err := j.navigationTarget(id)
+	if err != nil || id == j.head {
+		return draft, err
+	}
+	rec := Record{Kind: BranchSummary, Parent: target, SwitchFrom: j.head, TargetID: j.head, Value: text, Usage: usage}
+	return draft, j.append(rec)
+}
+
+func (j *Journal) navigationTarget(id string) (string, Draft, error) {
+	if !j.treeCheckpoint(id) {
+		return "", Draft{}, errors.New("choose a message or checkpoint ID from /tree, or root")
 	}
 	kind := j.nodes[id].Kind
-	if kind == User || kind == Steering {
-		id, draft, err = j.ForkPoint(id)
-		if err != nil {
-			return "", err
-		}
+	if id != j.head && (kind == User || kind == Steering) {
+		return j.ForkPoint(id)
 	}
-	return draft, j.selectBranch(id)
+	return id, Draft{}, nil
 }
 
 // ForkPoint returns the position before a selected user message and its draft.
-func (j *Journal) ForkPoint(id string) (string, string, error) {
+func (j *Journal) ForkPoint(id string) (string, Draft, error) {
 	rec, ok := j.nodes[id]
 	if !ok || (rec.Kind != User && rec.Kind != Steering) {
-		return "", "", errors.New("choose a user message ID")
+		return "", Draft{}, errors.New("choose a user message ID")
 	}
 	var text []string
+	var draft Draft
 	for _, block := range rec.Message.Blocks {
-		if block.Value != "" {
+		if block.Image != nil {
+			draft.Images = append(draft.Images, block)
+		} else if block.Value != "" && block.Attachment == "" {
 			text = append(text, block.Value)
 		}
 	}
-	return rec.Parent, strings.Join(text, "\n"), nil
+	draft.Text = strings.Join(text, "\n")
+	if len(draft.Images) != 0 && draft.Text == "[Screenshot attached]" {
+		draft.Text = ""
+	}
+	return rec.Parent, draft, nil
 }

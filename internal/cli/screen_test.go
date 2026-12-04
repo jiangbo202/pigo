@@ -332,9 +332,11 @@ func TestWorkingStatusDistinguishesSteeringAndFollowUps(t *testing.T) {
 		!strings.Contains(status, altShortcut("Enter")+" run after current") {
 		t.Fatalf("missing queue shortcut descriptions: %q", status)
 	}
-	m.steering = make(chan string, 2)
-	m.steering <- "redirect"
-	m.followUps = []string{"next", "later"}
+	m.pending = &messageQueue{}
+	if _, err := m.pending.add("steering", "redirect"); err != nil {
+		t.Fatal(err)
+	}
+	m.followUps = []session.Draft{{Text: "next"}, {Text: "later"}}
 	if status := m.workingStatus(140); !strings.Contains(status, "Steering pending: 1") ||
 		!strings.Contains(status, "Follow-ups queued: 2") || !strings.Contains(status, altShortcut("↑")+" retrieve") {
 		t.Fatalf("missing queue status: %q", status)

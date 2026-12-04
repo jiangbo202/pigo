@@ -80,13 +80,21 @@ func readItem(path, id string) (Item, error) {
 	if err != nil {
 		return item, err
 	}
-	lines := bufio.NewScanner(io.LimitReader(reader, maxJournal))
+	lines := bufio.NewScanner(io.LimitReader(reader, maxRecoveryJournal-int64(len(line))))
 	lines.Buffer(make([]byte, 64<<10), maxRecord+1)
+	lines.Split(func(data []byte, atEOF bool) (int, []byte, error) {
+		if atEOF && len(data) != 0 && bytes.IndexByte(data, '\n') < 0 {
+			// Open only replays records that ended with a newline.
+			return len(data), nil, nil
+		}
+		return bufio.ScanLines(data, atEOF)
+	})
 	previewRead := false
 	for lines.Scan() {
 		line := lines.Bytes()
-		if !bytes.Contains(line, []byte(`"type":"session_name"`)) &&
-			(previewRead || !bytes.Contains(line, []byte(`"type":"user"`))) {
+		if !bytes.Contains(line, []byte(`"session_name"`)) &&
+			(previewRead || !bytes.Contains(line, []byte(`"user"`))) &&
+			!bytes.Contains(line, []byte(`\u`)) {
 			continue
 		}
 		var record Record
@@ -102,6 +110,10 @@ func readItem(path, id string) (Item, error) {
 			previewRead = true
 		}
 	}
+	if err := lines.Err(); err != nil && !errors.Is(err, bufio.ErrTooLong) {
+		return item, err
+	}
+	// Keep recoverable journals visible even if an incomplete tail exceeds the scan limit.
 	return item, nil
 }
 

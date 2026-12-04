@@ -48,9 +48,8 @@ type screen struct {
 	draft        string
 	completion   slashCompletion
 	filePaths    []string
-	steering     chan string
 	pending      *messageQueue
-	followUps    []string
+	followUps    []session.Draft
 
 	updates            chan tea.Msg
 	result             chan screenResult
@@ -91,7 +90,7 @@ type screenHistory struct {
 }
 type screenDone struct{ flushed bool }
 type screenDraft struct {
-	text         string
+	draft        session.Draft
 	keepExisting bool
 }
 type screenSteered string
@@ -367,7 +366,11 @@ func (m *screen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case screenDraft:
 		if !msg.keepExisting || (strings.TrimSpace(m.editor.Value()) == "" && len(m.images) == 0) {
 			m.resetEditor()
-			m.editor.SetValue(msg.text)
+			m.editor.SetValue(msg.draft.Text)
+			m.images = msg.draft.Images
+			if len(m.images) != 0 {
+				m.copyStatus = fmt.Sprintf("%d image(s) attached · Ctrl+C clear draft", len(m.images))
+			}
 			m.updateCompletion()
 		}
 		return m, m.nextUpdate
@@ -432,21 +435,11 @@ func (m *screen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		openModels := m.modelPickerPending
 		m.modelPickerPending = false
 		m.cancel, m.result, m.review, m.canceling = nil, nil, nil, false
-		var pending []string
-		for range len(m.steering) {
-			pending = append(pending, <-m.steering)
-		}
-		m.steering = nil
-		if m.pending != nil {
-			for _, item := range m.pending.take("steering", true) {
-				pending = append(pending, item.Text)
-			}
-			m.pending = nil
-		}
+		m.collectUndeliveredSteering()
+		m.pending = nil
 		if m.preferences != nil && m.preferences.command == "/queue" {
 			m.preferences = nil
 		}
-		m.followUps = append(pending, m.followUps...)
 		if result.quit {
 			return m, tea.Quit
 		}
@@ -455,18 +448,7 @@ func (m *screen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		} else if openModels && len(m.followUps) == 0 {
 			return m, m.openModelPicker()
 		} else if len(m.followUps) != 0 {
-			line := m.followUps[0]
-			if m.run.settings.FollowUpMode == "all" {
-				line = strings.Join(m.followUps, "\n\n")
-				m.followUps = nil
-			} else {
-				m.followUps = m.followUps[1:]
-			}
-			m.rememberInput(line)
-			m.echoInput(line, false)
-			return m, m.start(func(r *invocation, active **session.Journal) (task, bool) {
-				return func(ctx context.Context, approve approval) { r.runPrompt(ctx, active, line, false, approve) }, false
-			}, false)
+			return m, m.sendDraft(m.takeFollowUp())
 		}
 	default:
 		var cmd tea.Cmd
@@ -489,9 +471,7 @@ func (m *screen) key(msg tea.KeyMsg) tea.Cmd {
 	case "ctrl+g":
 		return m.externalEditor()
 	case "ctrl+v":
-		if m.cancel == nil {
-			return m.pasteImage()
-		}
+		return m.pasteImage()
 	case "f2":
 		m.toggleSource()
 		return nil
@@ -530,6 +510,9 @@ func (m *screen) key(msg tea.KeyMsg) tea.Cmd {
 		return nil
 	}
 
+	if m.completeSlashKey(msg) {
+		return nil
+	}
 	if m.cancel != nil {
 		switch msg.String() {
 		case "alt+enter":
@@ -540,10 +523,6 @@ func (m *screen) key(msg tea.KeyMsg) tea.Cmd {
 			return nil
 		}
 	}
-	if m.completeSlashKey(msg) {
-		return nil
-	}
-
 	switch msg.String() {
 	case "ctrl+p":
 		if m.cancel == nil {
@@ -659,6 +638,10 @@ func (m *screen) recallInput(delta int) {
 func (m *screen) submit() tea.Cmd {
 	value := m.editor.Value()
 	line := strings.TrimSpace(value)
+	if line == "/queue" && len(m.images) == 0 && !m.readingClipboard {
+		m.resetEditor()
+		return m.openQueue()
+	}
 	if line == "/image" && len(m.images) == 0 && !m.readingClipboard {
 		m.resetEditor()
 		return m.openLatestImage()
@@ -685,17 +668,9 @@ func (m *screen) submit() tea.Cmd {
 		return nil
 	}
 	if len(m.images) != 0 && (!strings.HasPrefix(line, "/") || startsWithImagePath(line)) && !strings.HasPrefix(line, "!") {
-		images := m.images
+		draft := session.Draft{Text: line, Images: m.images}
 		m.resetEditor()
-		if line != "" {
-			m.rememberInput(line)
-		}
-		m.echoInput(strings.TrimSpace(line+fmt.Sprintf("\n[%d screenshot(s) attached]", len(images))), false)
-		return m.start(func(r *invocation, active **session.Journal) (task, bool) {
-			return func(ctx context.Context, approve approval) {
-				r.runPromptWithAttachments(ctx, active, line, false, approve, images)
-			}, false
-		}, false)
+		return m.sendDraft(draft)
 	}
 	if len(m.images) != 0 {
 		m.copyStatus = "Send the screenshot with a message, or press Ctrl+C to clear it"
@@ -714,6 +689,19 @@ func (m *screen) submit() tea.Cmd {
 	return m.start(func(r *invocation, active **session.Journal) (task, bool) {
 		return r.interactiveCommand(active, line)
 	}, private)
+}
+
+func (m *screen) sendDraft(draft session.Draft) tea.Cmd {
+	if draft.Text != "" {
+		m.rememberInput(draft.Text)
+	}
+	label := queuedDraftLabel(draft)
+	m.echoInput(label, false)
+	return m.start(func(r *invocation, active **session.Journal) (task, bool) {
+		return func(ctx context.Context, approve approval) {
+			r.runPromptWithAttachments(ctx, active, draft.Text, false, approve, draft.Images)
+		}, false
+	}, false)
 }
 
 func (m *screen) rememberInput(line string) {
@@ -736,83 +724,6 @@ func (m *screen) echoInput(line string, private bool) {
 	m.refresh(true)
 }
 
-func (m *screen) queueInput(followUp bool) {
-	value := m.editor.Value()
-	line := strings.TrimSpace(value)
-	if line == "" || m.canceling {
-		return
-	}
-	if len(value) > inputLimit || m.steeringLen()+len(m.followUps) >= 16 {
-		m.copyStatus = "Queue full or input too large"
-		return
-	}
-	if (strings.HasPrefix(line, "/") && !startsWithImagePath(line)) || strings.HasPrefix(line, "!") {
-		m.copyStatus = "Queue a message, or run the command when idle"
-		return
-	}
-	if !followUp {
-		for _, attachment := range promptFileReferences(line) {
-			if isImageFile(attachment.name) {
-				followUp = true
-				break
-			}
-		}
-	}
-	if followUp {
-		m.followUps = append(m.followUps, line)
-	} else {
-		if m.pending != nil {
-			if _, err := m.pending.add("steering", line); err != nil {
-				m.copyStatus = err.Error()
-				return
-			}
-		} else {
-			m.steering <- line
-		}
-	}
-	m.copyStatus = ""
-	m.resetEditor()
-}
-
-func (m *screen) restoreQueuedInput() {
-	var pending []string
-	for range len(m.steering) {
-		select {
-		case line := <-m.steering:
-			pending = append(pending, line)
-		default:
-		}
-	}
-	if m.pending != nil {
-		for _, item := range m.pending.take("steering", true) {
-			pending = append(pending, item.Text)
-		}
-	}
-	pending = append(pending, m.followUps...)
-	draft := m.editor.Value()
-	size, restored := len(draft), 0
-	for _, line := range pending {
-		if size+len(line)+2 > inputLimit {
-			break
-		}
-		size += len(line) + 2
-		restored++
-	}
-	m.followUps = pending[restored:]
-	if restored == 0 {
-		if len(pending) != 0 {
-			m.copyStatus = "Clear or shorten the draft to retrieve queued messages"
-		}
-		return
-	}
-	text := strings.Join(pending[:restored], "\n\n")
-	if draft != "" {
-		text += "\n\n" + draft
-	}
-	m.resetEditor()
-	m.editor.SetValue(text)
-}
-
 func (m *screen) nextUpdate() tea.Msg {
 	select {
 	case msg := <-m.updates:
@@ -828,10 +739,8 @@ func (m *screen) start(dispatch func(*invocation, **session.Journal) (task, bool
 	m.result = make(chan screenResult, 1)
 	result := m.result
 	run, journal := m.run, m.active
-	m.steering = make(chan string, 16)
 	m.pending = &messageQueue{}
 	run.pending = m.pending
-	run.steering = m.steering
 	programCtx, updates := m.ctx, m.updates
 	send := func(msg tea.Msg) {
 		select {
@@ -849,7 +758,9 @@ func (m *screen) start(dispatch func(*invocation, **session.Journal) (task, bool
 	run.restoreHistory = func(journal *session.Journal) {
 		send(m.savedHistory(journal))
 	}
-	run.restoreDraft = func(text string, keepExisting bool) { send(screenDraft{text: text, keepExisting: keepExisting}) }
+	run.restoreDraft = func(draft session.Draft, keepExisting bool) {
+		send(screenDraft{draft: draft, keepExisting: keepExisting})
+	}
 	run.view = &transcript{
 		out: screenWriter{send: sendOutput, styled: true}, reply: screenWriter{send: sendOutput, markdown: true},
 		user:      screenWriter{send: sendOutput, panel: userPanel},
@@ -954,28 +865,7 @@ func (m *screen) view() string {
 		top = fit(top)
 	}
 	rule := m.style(strings.Repeat("─", width), "gray")
-	status := m.style("Enter", m.theme.Prompt) + " send  " + m.style("Shift+Enter", m.theme.Prompt) + " newline  " + m.style("F3", m.theme.Prompt) + " copy reply  " + m.style("/help", "gray")
-	switch {
-	case m.review != nil:
-		status = m.style("Allow "+terminalText(m.review.name)+"?  y allow  ·  n / Enter deny", "yellow")
-	case m.canceling:
-		status = m.style("Canceling…", "yellow")
-	case m.cancel != nil:
-		status = m.workingStatus(width)
-		if m.copyStatus != "" {
-			status = m.style(m.copyStatus, "yellow")
-		}
-	case len(m.completion.matches) > 0:
-		if m.completion.file && m.height > 2 {
-			status = m.style("↑/↓", m.theme.Prompt) + " select  " + m.style("Enter/Tab", m.theme.Prompt) + " open folder or insert file  " + m.style("Esc", m.theme.Prompt) + " close"
-		} else if m.height <= 2 {
-			status = m.completion.matches[m.completion.selected].name + " · Tab complete"
-		} else {
-			status = m.style("↑/↓", m.theme.Prompt) + " select  " + m.style("Tab", m.theme.Prompt) + " complete  " + m.style("Esc", m.theme.Prompt) + " close"
-		}
-	case m.copyStatus != "":
-		status = m.style(m.copyStatus, m.theme.Prompt)
-	}
+	status := m.editorStatus(width)
 	switch {
 	case m.height == 1:
 		return fit(status)
@@ -994,6 +884,32 @@ func (m *screen) view() string {
 		}
 		return view
 	}
+}
+
+func (m *screen) editorStatus(width int) string {
+	status := m.style("Enter", m.theme.Prompt) + " send  " + m.style("Shift+Enter", m.theme.Prompt) + " newline  " + m.style("F3", m.theme.Prompt) + " copy reply  " + m.style("/help", "gray")
+	switch {
+	case m.review != nil:
+		status = m.style("Allow "+terminalText(m.review.name)+"?  y allow  ·  n / Enter deny", "yellow")
+	case m.canceling:
+		status = m.style("Canceling…", "yellow")
+	case len(m.completion.matches) > 0 && (m.cancel == nil || m.completion.file):
+		if m.completion.file && m.height > 2 {
+			status = m.style("↑/↓", m.theme.Prompt) + " select  " + m.style("Enter/Tab", m.theme.Prompt) + " open folder or insert file  " + m.style("Esc", m.theme.Prompt) + " close"
+		} else if m.height <= 2 {
+			status = m.completion.matches[m.completion.selected].name + " · Tab complete"
+		} else {
+			status = m.style("↑/↓", m.theme.Prompt) + " select  " + m.style("Tab", m.theme.Prompt) + " complete  " + m.style("Esc", m.theme.Prompt) + " close"
+		}
+	case m.cancel != nil:
+		status = m.workingStatus(width)
+		if m.copyStatus != "" {
+			status = m.style(m.copyStatus, "yellow")
+		}
+	case m.copyStatus != "":
+		status = m.style(m.copyStatus, m.theme.Prompt)
+	}
+	return status
 }
 
 func altShortcut(key string) string {

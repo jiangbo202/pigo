@@ -40,6 +40,10 @@ type promptFileRef struct {
 	explicit bool
 }
 
+func (r promptFileRef) optional() bool {
+	return !r.explicit && !strings.ContainsAny(r.name, "./\\")
+}
+
 func isImageFile(name string) bool {
 	ext := filepath.Ext(name)
 	return ext != "" && imageExtension.FindString(ext) == ext
@@ -129,6 +133,11 @@ func promptAttachments(cwd, prompt string, canSee bool, images []model.Block) ([
 		defer root.Close()
 		total := 0
 		seen := map[string]bool{}
+		for _, block := range images {
+			if block.Image != nil && block.Attachment != "" {
+				seen[filepath.Clean(block.Attachment)] = true
+			}
+		}
 		for _, ref := range references {
 			name := ref.name
 			if isImageFile(name) && strings.HasPrefix(name, "~/") {
@@ -152,7 +161,7 @@ func promptAttachments(cwd, prompt string, canSee bool, images []model.Block) ([
 			entry, err := readPromptFile(root, name, maxAttachmentText-total)
 			if err != nil {
 				// Bare @mentions remain ordinary text when no file matches.
-				if errors.Is(err, os.ErrNotExist) && !ref.explicit && !strings.ContainsAny(name, "./\\") {
+				if errors.Is(err, os.ErrNotExist) && ref.optional() {
 					continue
 				}
 				return nil, fmt.Errorf("attach %q: %w", name, err)

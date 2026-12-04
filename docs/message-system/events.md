@@ -4,7 +4,7 @@
 
 ## Pigo 如何实现
 
-Agent 通过 `WithEventStream` 建立本次运行的有序事件流。每条事件带 `session_id`、`run_id` 和递增的 `seq`。有明确轮次或工具调用时，还可用 `turn_id` 和 `tool_call_id` 关联。观察者按顺序同步接收事件，处理速度会影响运行推进。CLI 把需要持久化的事件交给会话服务，再把事件送往终端、JSON、RPC 或 SDK。工具执行前先写入 `tool_intent`，完成后记录结果，便于恢复时判断已知状态。 [事件流](../../internal/agent/events.go) · [Agent 循环](../../internal/agent/agent.go) · [CLI 分派](../../internal/cli/cli.go) · [会话持久化](../../internal/session/service.go)
+Agent 通过 `WithEventStream` 建立本次运行的有序事件流。每条事件带 `session_id`、`run_id` 和递增的 `seq`。有明确轮次或工具调用时，还可用 `turn_id` 和 `tool_call_id` 关联。观察者按顺序同步接收事件，处理速度会影响运行推进。CLI 把需要持久化的事件交给会话服务，再把事件送往终端、JSON、RPC 或 SDK。工具执行前先检查日志容量并写入 `tool_intent`，完成后记录结果，便于恢复时判断已知状态。 [事件流](../../internal/agent/events.go) · [Agent 循环](../../internal/agent/agent.go) · [CLI 分派](../../internal/cli/cli.go) · [会话持久化](../../internal/session/service.go)
 
 一次调用工具再继续请求模型的正常流程如下。无工具调用时，`turn_completed` 紧跟 `turn_finished`。参数校验失败或审批拒绝可以直接产生工具结果，取消和错误也可能让某轮提前结束。
 
@@ -19,7 +19,7 @@ run_started
 run_finished
 ```
 
-重试通过 `retry_scheduled` 告知原因、次数、上限和等待时间。压缩使用 `compaction_started` 与 `compaction_finished` 表示开始和结果，原因分为 `manual`、`threshold` 和 `overflow`。RPC 的 `run_finished` 表示本次运行结束，`session/idle` 表示会话已空闲且没有自动接续的任务。收到前者后，已排队的跟进仍可触发下一次运行；客户端可用 `pending_count` 识别剩余队列。 [RPC 生命周期](../../internal/cli/rpc.go) · [运行事件用法](../usage.md#运行事件)
+重试通过 `retry_scheduled` 告知原因、次数、上限和等待时间。压缩使用 `compaction_started` 与 `compaction_finished` 表示开始和结果，原因分为 `manual`、`threshold` 和 `overflow`。RPC 的 `run_finished` 表示本次运行结束，`session/idle` 表示会话已空闲且没有自动接续的任务。收到前者后，已排队的跟进仍可触发下一次运行；客户端可用 `pending_count` 识别剩余队列。待发送消息按会话隔离，切回原会话可继续处理其队列。SDK 的观察回调可以调用 `Close()` 取消运行，运行退出时释放会话资源。 [RPC 生命周期](../../internal/cli/rpc.go) · [运行事件用法](../usage.md#运行事件)
 
 ## 与 Pi 的差异
 

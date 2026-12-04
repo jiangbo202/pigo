@@ -21,12 +21,12 @@ func (s Store) Import(reader io.Reader, workspace string) (*Journal, error) {
 	if !filepath.IsAbs(workspace) {
 		return nil, errors.New("import workspace must be absolute")
 	}
-	data, err := io.ReadAll(io.LimitReader(reader, maxJournal+1))
+	data, err := io.ReadAll(io.LimitReader(reader, maxRecoveryJournal+1))
 	if err != nil {
 		return nil, err
 	}
-	if len(data) > maxJournal {
-		return nil, errors.New("import exceeds 64 MiB")
+	if len(data) > maxRecoveryJournal {
+		return nil, errors.New("import exceeds the session storage limit")
 	}
 	lines := bytes.Split(bytes.TrimSpace(data), []byte("\n"))
 	if len(lines) == 0 {
@@ -102,7 +102,7 @@ func (s Store) Import(reader io.Reader, workspace string) (*Journal, error) {
 		if err != nil {
 			return nil, err
 		}
-		if err := target.write(rec); err != nil {
+		if err := target.writeReplay(rec); err != nil {
 			return nil, err
 		}
 		target.apply(rec, pos)
@@ -297,6 +297,7 @@ func (j *Journal) importPi(lines [][]byte) error {
 				ToolName   string          `json:"toolName"`
 				IsError    bool            `json:"isError"`
 				Details    json.RawMessage `json:"details"`
+				DurationMS int64           `json:"durationMs"`
 				Command    string          `json:"command"`
 				Output     string          `json:"output"`
 				ExitCode   *int            `json:"exitCode"`
@@ -431,7 +432,7 @@ func (j *Journal) importPi(lines [][]byte) error {
 						return err
 					}
 				}
-				result := model.Outcome{ID: entry.Message.ToolCallID, Name: entry.Message.ToolName, Status: status, Output: text, Images: images, Details: entry.Message.Details}
+				result := model.Outcome{ID: entry.Message.ToolCallID, Name: entry.Message.ToolName, Status: status, Output: text, Images: images, Details: entry.Message.Details, DurationMS: entry.Message.DurationMS}
 				if err := j.append(Record{Kind: ToolResult, CallID: result.ID, ToolName: result.Name, Outcome: &result}); err != nil {
 					return err
 				}
@@ -452,7 +453,7 @@ func (j *Journal) importPi(lines [][]byte) error {
 				}
 				replacement = &model.Message{Blocks: blocks, Reasoning: reasoning}
 			}
-			if err := j.EditContext(messageIDs[entry.Target], replacement); err != nil {
+			if err := j.append(Record{Kind: ContextEdit, TargetID: messageIDs[entry.Target], Message: replacement}); err != nil {
 				return fmt.Errorf("Pi context edit at line %d: %w", i+2, err)
 			}
 		case "compaction":
@@ -468,6 +469,9 @@ func (j *Journal) importPi(lines [][]byte) error {
 						}
 					}
 				}
+			}
+			if firstKept == "" && entry.FirstKept != entry.ID {
+				return fmt.Errorf("Pi compaction at line %d: cannot resolve firstKeptEntryId %q", i+2, entry.FirstKept)
 			}
 			if j.pos.intent || j.pos.next < len(j.pos.calls) {
 				if _, err := j.Recover(); err != nil {
@@ -497,7 +501,11 @@ func (j *Journal) importPi(lines [][]byte) error {
 			if _, err := j.Recover(); err != nil {
 				return err
 			}
-			if id := heads[entry.Target]; id != "" && id != rootID {
+			id := messageIDs[entry.Target]
+			if id == "" {
+				id = heads[entry.Target]
+			}
+			if id != "" && id != rootID {
 				if err := j.LabelEntry(id, entry.Label); err != nil {
 					return err
 				}

@@ -79,7 +79,7 @@ func OpenEmbedded(o EmbedOptions) (*Embedded, error) {
 	return &Embedded{r: r, approve: o.Approve, observe: o.Observe}, nil
 }
 
-func (e *Embedded) Run(ctx context.Context, prompt string, compact bool) (string, error) {
+func (e *Embedded) Run(ctx context.Context, prompt string, compact bool) (outputText string, runErr error) {
 	if !e.mu.TryLock() {
 		return "", errors.New("session is busy")
 	}
@@ -102,7 +102,17 @@ func (e *Embedded) Run(ctx context.Context, prompt string, compact bool) (string
 	}
 	e.cancel = cancel
 	e.state.Unlock()
-	defer func() { cancel(); e.state.Lock(); e.cancel = nil; e.state.Unlock() }()
+	defer func() {
+		cancel()
+		e.state.Lock()
+		defer e.state.Unlock()
+		e.cancel = nil
+		if e.closing {
+			if err := e.closeLocked(); err != nil {
+				runErr = errors.Join(runErr, err)
+			}
+		}
+	}()
 	var output, diag bytes.Buffer
 	r := e.r
 	r.Output = &output
@@ -248,10 +258,17 @@ func (e *Embedded) Close() error {
 	e.closing = true
 	if e.cancel != nil {
 		e.cancel()
+		e.state.Unlock()
+		// Run owns the journal until its synchronous observers return.
+		return nil
 	}
 	e.state.Unlock()
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	return e.closeLocked()
+}
+
+func (e *Embedded) closeLocked() error {
 	e.closed = true
 	if e.journal == nil {
 		return nil

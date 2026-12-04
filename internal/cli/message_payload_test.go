@@ -123,3 +123,31 @@ func TestPromptCheckpointAndNativeToolPayload(t *testing.T) {
 		t.Fatalf("tool image missing from HTML: %v", err)
 	}
 }
+
+func TestRunRejectedBeforeProviderHasNoPromptCheckpoint(t *testing.T) {
+	t.Chdir(t.TempDir())
+	dir := t.TempDir()
+	attempted := false
+	client := modeClient(func(_ context.Context, _ model.Request, out func(string) error) (model.Result, error) {
+		attempted = true
+		return textReply("done", out)
+	})
+	var out, diag bytes.Buffer
+	app := stage4App(t, client, "", &out, &diag)
+	if code := app.Run(t.Context(), []string{"--agent-dir", dir, "-p", strings.Repeat("input ", 18000)}); code != exitRun || attempted {
+		t.Fatalf("expected rejection before provider call, code=%d attempted=%t: %s", code, attempted, &diag)
+	}
+	store := session.Store{Dir: filepath.Join(dir, "sessions")}
+	items, _, err := store.List("")
+	if err != nil || len(items) != 1 {
+		t.Fatalf("session list: %+v %v", items, err)
+	}
+	j, err := store.Open(items[0].Header.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.Close()
+	if j.LatestPromptSnapshot() != nil {
+		t.Fatal("request rejected during context preparation was recorded as a provider attempt")
+	}
+}

@@ -14,6 +14,8 @@
 | 浏览分支或手动压缩旧历史 | 使用 `/tree` 或 `/compact` |
 | 配置本地模型或查看设置来源 | 运行 `pigo model add --help` 或 `pigo config show` |
 
+运行中可以继续用 `@` 选择文件或用 Ctrl+V 粘贴截图。带文件引用或截图的消息会等当前任务结束后发送，文件内容在实际发送时读取。用 Ctrl+Q 或 `/queue` 查看队列，按 Enter 取回所选消息，按 Delete 移除。Alt+↑ 取回草稿能容纳的待发消息。
+
 Pigo CLI 默认直接执行模型请求的 Bash 命令。用 `pigo --allow-bash=false` 启动可恢复逐次确认，或在用户级 `settings.json` 中设置 `"permissions": {"bash": false}`。无审批界面时，这项设置会禁用模型的 Bash 工具。若只想审批特定命令，可以安装 [Bash 审批示例](extensions.md#bash-审批示例)。内置文件修改工具有各自的审批设置。Go SDK 仍通过 `AllowBash` 或用户设置启用 Bash。
 
 已有会话按工作目录保存在 `~/.pigo/agent/sessions/`。要临时运行，可加 `--no-session`。

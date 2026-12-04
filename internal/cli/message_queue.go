@@ -89,13 +89,6 @@ func queueText(items []queuedMessage) string {
 	return strings.Join(texts, "\n\n")
 }
 
-func (m *screen) steeringLen() int {
-	if m.pending != nil {
-		return m.pending.count("steering")
-	}
-	return len(m.steering)
-}
-
 func (r invocation) pollSteering() func() []string {
 	if r.pending == nil {
 		return nil

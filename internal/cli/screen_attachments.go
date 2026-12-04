@@ -35,7 +35,7 @@ func (m *screen) finishImagePaste(result clipboardImageResult) tea.Cmd {
 	if result.err != nil {
 		return m.updateEditor(tea.KeyMsg{Type: tea.KeyCtrlV})
 	}
-	if m.cancel != nil || m.preferences != nil {
+	if m.preferences != nil {
 		return nil
 	}
 	if len(m.images) >= maxAttachmentImages {

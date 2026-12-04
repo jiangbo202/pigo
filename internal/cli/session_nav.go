@@ -152,27 +152,19 @@ func (r *invocation) changeSessionContext(ctx context.Context, active **session.
 		if err != nil {
 			return err
 		}
-		if draft != "" && r.restoreDraft != nil {
+		if !draft.Empty() && r.restoreDraft != nil {
 			r.restoreDraft(draft, true)
 		}
 		return nil
 	}
 
-	through, draft := "", ""
+	var through string
+	var draft session.Draft
 	if cmd == "fork" {
-		items, _ := journal.Checkpoints()
-		for _, item := range items {
-			if item.ID == arg {
-				through, draft = item.ForkFrom, item.Prompt
-				break
-			}
-		}
-		if through == "" {
-			var err error
-			through, draft, err = journal.ForkPoint(arg)
-			if err != nil {
-				return err
-			}
+		var err error
+		through, draft, err = forkDraft(journal, arg)
+		if err != nil {
+			return err
 		}
 	} else if arg != "" {
 		return errors.New("usage: /clone")
@@ -183,24 +175,34 @@ func (r *invocation) changeSessionContext(ctx context.Context, active **session.
 	}
 	r.switchSession(active, next)
 	fmt.Fprintln(r.Diagnostics, "pigo:", cmd+" created session", next.Header.ID)
-	if draft != "" && r.restoreDraft != nil {
+	if !draft.Empty() && r.restoreDraft != nil {
 		r.restoreDraft(draft, false)
 	}
 	return nil
 }
 
-func (r *invocation) navigateTree(ctx context.Context, active **session.Journal, target string, summarize bool) (string, error) {
+func forkDraft(j *session.Journal, id string) (string, session.Draft, error) {
+	items, _ := j.Checkpoints()
+	for _, item := range items {
+		if item.ID == id && item.UserID != "" {
+			return j.ForkPoint(item.UserID)
+		}
+	}
+	return j.ForkPoint(id)
+}
+
+func (r *invocation) navigateTree(ctx context.Context, active **session.Journal, target string, summarize bool) (session.Draft, error) {
 	target = strings.TrimSpace(target)
 	journal := *active
 	if journal.Head() == target {
-		return "", nil
+		return session.Draft{}, nil
 	}
 	if summarize {
 		return r.branchWithSummary(ctx, active, target)
 	}
 	draft, err := journal.NavigateTree(target)
 	if err != nil {
-		return "", err
+		return session.Draft{}, err
 	}
 	r.switchSession(active, journal)
 	fmt.Fprintln(r.Diagnostics, "pigo: selected checkpoint", target)

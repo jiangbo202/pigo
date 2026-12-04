@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jiangbo202/pigo/sdk"
 )
@@ -97,5 +98,43 @@ func TestDiscoveryRefreshAndOfflineRestart(t *testing.T) {
 	staticOpts.Model = "demo/static"
 	if text, err := open(staticOpts).Prompt(t.Context(), "hello"); err != nil || text != "answered by static\n" {
 		t.Fatalf("static model not preserved: %q, %v", text, err)
+	}
+}
+
+func TestObserverCanCloseSession(t *testing.T) {
+	var s *sdk.Session
+	closeErr := make(chan error, 1)
+	var err error
+	s, err = sdk.Open(sdk.Options{
+		Workspace: t.TempDir(), AgentDir: t.TempDir(), Model: "demo/fixture",
+		Providers: []sdk.Provider{{ID: "demo", Protocol: "go", NoAuth: true, Client: fake{},
+			Models: []sdk.Metadata{{ID: "fixture", ContextTokens: 8192, MaxOutputTokens: 500}}}},
+		Observe: func(event sdk.Event) {
+			if event.Type == sdk.RunStarted {
+				closeErr <- s.Close()
+			}
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := s.Prompt(t.Context(), "close while observing")
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected canceled run, got %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("closing from a synchronous observer blocked the run")
+	}
+	if err := <-closeErr; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Prompt(t.Context(), "closed"); err == nil || !strings.Contains(err.Error(), "closed") {
+		t.Fatalf("expected closed session, got %v", err)
 	}
 }

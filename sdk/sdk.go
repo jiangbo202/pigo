@@ -180,7 +180,10 @@ func (s *Session) Cancel()                           { s.core.Cancel() }
 func (s *Session) Resume(id string) error            { return s.core.Resume(id) }
 func (s *Session) ID() string                        { return s.core.SessionID() }
 func (s *Session) List() ([]SessionInfo, error)      { return s.core.List() }
-func (s *Session) Close() error                      { return s.core.Close() }
+
+// Close cancels an active run and releases its resources as the run unwinds.
+// It may be called from an Observe callback.
+func (s *Session) Close() error { return s.core.Close() }
 
 func (s *Session) Command(ctx context.Context, name, args string) (string, error) {
 	return s.core.Command(ctx, name, args)

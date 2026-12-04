@@ -61,14 +61,14 @@ func TestNavigateTreeEditsUserMessageWithinSameSession(t *testing.T) {
 	}
 	draft, err := j.NavigateTree(userID)
 	must(t, err)
-	if draft != "old question\nwith a second line" || j.Head() != modelCheckpoint || len(j.Messages()) != 0 {
-		t.Fatalf("draft = %q, head = %q, history = %+v", draft, j.Head(), j.Messages())
+	if draft.Text != "old question\nwith a second line" || j.Head() != modelCheckpoint || len(j.Messages()) != 0 {
+		t.Fatalf("draft = %q, head = %q, history = %+v", draft.Text, j.Head(), j.Messages())
 	}
 	newHead := complete(t, j, "edited question", "new reply")
 	draft, err = j.NavigateTree(assistantID)
 	must(t, err)
-	if draft != "" || !strings.Contains(transcript(j.Messages()), "old reply") || strings.Contains(transcript(j.Messages()), "new reply") {
-		t.Fatalf("assistant navigation selected the wrong history, draft = %q, history = %+v", draft, j.Messages())
+	if !draft.Empty() || !strings.Contains(transcript(j.Messages()), "old reply") || strings.Contains(transcript(j.Messages()), "new reply") {
+		t.Fatalf("assistant navigation selected the wrong history, draft = %q, history = %+v", draft.Text, j.Messages())
 	}
 	for _, head := range []string{oldHead, newHead} {
 		if _, err := j.NavigateTree(head); err != nil {
@@ -137,6 +137,34 @@ func TestJournalPersistenceBranchAndIndex(t *testing.T) {
 	must(t, err)
 	if len(items) != 0 {
 		t.Fatal("deleted session is still indexed")
+	}
+}
+
+func TestSessionIndexReadsFormattedRecordsAndIgnoresUncommittedTail(t *testing.T) {
+	dir := t.TempDir()
+	j, err := Create(dir, t.TempDir())
+	must(t, err)
+	complete(t, j, "检查中文会话", "完成")
+	must(t, j.SetName("会话名称"))
+	must(t, j.SetName("未提交的名称"))
+	path := j.Path()
+	must(t, j.Close())
+
+	data, err := os.ReadFile(path)
+	must(t, err)
+	data = bytes.ReplaceAll(data, []byte(`"type":`), []byte(`"type" : `))
+	must(t, os.WriteFile(path, bytes.TrimSuffix(data, []byte("\n")), 0600))
+	items, warnings, err := List(dir)
+	must(t, err)
+	if len(warnings) != 0 || len(items) != 1 || items[0].Name != "会话名称" ||
+		items[0].Preview != "检查中文会话" {
+		t.Fatalf("index = %+v, warnings = %v", items, warnings)
+	}
+	j, err = Open(dir, j.Header.ID)
+	must(t, err)
+	defer j.Close()
+	if j.Name() != items[0].Name {
+		t.Fatalf("resumed name = %q, index = %q", j.Name(), items[0].Name)
 	}
 }
 

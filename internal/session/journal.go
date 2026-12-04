@@ -24,7 +24,9 @@ const (
 	schemaVersion = 1
 	maxRecord     = 4 << 20
 	maxJournal    = 64 << 20
-	rootID        = "root"
+	// Older writers could fill the journal without reserving room for recovery.
+	maxRecoveryJournal = maxJournal + maxRecord
+	rootID             = "root"
 )
 
 type Kind string
@@ -56,6 +58,7 @@ type Header struct {
 
 type Record struct {
 	TargetID       string          `json:"target_id,omitempty"`
+	SwitchFrom     string          `json:"switch_from,omitempty"`
 	ID             string          `json:"id"`
 	Parent         string          `json:"parent_id"`
 	Kind           Kind            `json:"type"`
@@ -201,11 +204,11 @@ func Open(dir, id string) (*Journal, error) {
 }
 
 func load(f *os.File, id string) (*Journal, error) {
-	data, err := io.ReadAll(io.LimitReader(f, maxJournal+1))
+	data, err := io.ReadAll(io.LimitReader(f, maxRecoveryJournal+1))
 	if err != nil {
 		return nil, err
 	}
-	if len(data) > maxJournal {
+	if len(data) > maxRecoveryJournal {
 		return nil, errors.New("session exceeds storage limit; export the original file and start a new session")
 	}
 	last := bytes.LastIndexByte(data, '\n') + 1
@@ -295,13 +298,40 @@ func (j *Journal) Close() error {
 	return j.file.Close()
 }
 
+var errStorageLimit = errors.New("session storage limit reached")
+
+// Keep space for interrupted outcomes and a terminal record before accepting
+// an active position. An intent additionally reserves one full result record.
+func recoveryReserve(p position) int {
+	if !p.running {
+		return 0
+	}
+	reserve := 512
+	for _, call := range p.calls[p.next:] {
+		id, _ := json.Marshal(call.ID)
+		name, _ := json.Marshal(call.Name)
+		reserve += len(id) + len(name) + 512
+	}
+	if p.intent {
+		reserve += maxRecord + 1
+	}
+	return reserve
+}
+
 func (j *Journal) append(rec Record) error {
-	rec.ID, rec.Parent, rec.At = rand.Text(), j.head, time.Now().UTC()
+	return j.appendWithLimit(rec, maxJournal)
+}
+
+func (j *Journal) appendWithLimit(rec Record, limit int) error {
+	rec.ID, rec.At = rand.Text(), time.Now().UTC()
+	if rec.Kind != BranchSummary || rec.SwitchFrom == "" {
+		rec.Parent = j.head
+	}
 	pos, err := j.validate(rec)
 	if err != nil {
 		return err
 	}
-	if err := j.write(rec); err != nil {
+	if err := j.writeReserved(rec, recoveryReserve(pos), limit); err != nil {
 		return err
 	}
 	j.apply(rec, pos)
@@ -309,6 +339,18 @@ func (j *Journal) append(rec Record) error {
 }
 
 func (j *Journal) write(value any) error {
+	return j.writeReserved(value, 0, maxJournal)
+}
+
+func (j *Journal) writeReplay(rec Record) error {
+	limit := maxJournal
+	if rec.Kind == End || (rec.Kind == ToolResult && rec.Outcome != nil && rec.Outcome.Status == model.ToolInterrupted) {
+		limit = maxRecoveryJournal
+	}
+	return j.writeReserved(rec, 0, limit)
+}
+
+func (j *Journal) writeReserved(value any, reserve, limit int) error {
 	if j.poison != nil {
 		return j.poison
 	}
@@ -319,8 +361,8 @@ func (j *Journal) write(value any) error {
 	if err != nil {
 		return err
 	}
-	if len(line) > maxRecord || j.size+len(line)+1 > maxJournal {
-		return errors.New("session storage limit reached")
+	if len(line) > maxRecord || j.size+len(line)+1+reserve > limit {
+		return errStorageLimit
 	}
 	line = append(line, '\n')
 	n, err := j.writer.Write(line)
@@ -357,7 +399,9 @@ func (j *Journal) apply(rec Record, pos position) {
 
 func (j *Journal) validate(rec Record) (position, error) {
 	p := j.pos
-	if !validID.MatchString(rec.ID) || rec.At.IsZero() || rec.Parent != j.head {
+	switching := rec.Kind == BranchSummary && rec.SwitchFrom != ""
+	if !validID.MatchString(rec.ID) || rec.At.IsZero() ||
+		(rec.Parent != j.head && (!switching || rec.SwitchFrom != j.head || !j.checkpoint(rec.Parent))) {
 		return p, errors.New("invalid record identity or parent")
 	}
 	if _, exists := j.nodes[rec.ID]; exists {
@@ -394,7 +438,7 @@ func (j *Journal) validate(rec Record) (position, error) {
 			return p, nil
 		}
 	case ToolResult:
-		if pending && rec.CallID == p.calls[p.next].ID && rec.ToolName == p.calls[p.next].Name && rec.Outcome != nil && validStatus(rec.Outcome.Status) && rec.Outcome.ValidPayload() && (rec.Message == nil || validUserMessage(rec.Message)) {
+		if pending && rec.CallID == p.calls[p.next].ID && rec.ToolName == p.calls[p.next].Name && rec.Outcome != nil && validStatus(rec.Outcome.Status) && rec.Outcome.ValidPayloadSize() && (rec.Message == nil || validUserMessage(rec.Message)) {
 			if rec.Outcome.Status == model.ToolOK && !p.intent {
 				break
 			}
@@ -431,8 +475,14 @@ func (j *Journal) validate(rec Record) (position, error) {
 			return p, nil
 		}
 	case BranchSummary:
-		if !p.running && strings.TrimSpace(rec.Value) != "" && len(rec.Value) <= maxRecord/2 {
-			return p, nil
+		if strings.TrimSpace(rec.Value) != "" && len(rec.Value) <= maxRecord/2 {
+			if switching && (rec.Parent == j.head || !p.running) {
+				// The destination's in-progress turn is closed by the summary.
+				return position{}, nil
+			}
+			if !switching && !p.running {
+				return p, nil
+			}
 		}
 	case Select:
 		if !p.running && j.checkpoint(rec.Value) {

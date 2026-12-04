@@ -26,29 +26,28 @@ func (m *screen) regularTranscript() string {
 }
 
 func (m *screen) regularView() string {
+	width := max(1, m.width-1)
+	status := ansi.Truncate(m.editorStatus(width), width, "…")
+	if m.height <= 1 {
+		return status
+	}
+	available := max(0, m.height-m.rows-1)
+	menu := m.completionRows(width, available)
 	var lines []string
-	if len(m.log.chunks) > 0 {
+	if count := min(available-len(menu), 10); count > 0 && len(m.log.chunks) > 0 {
 		// Stream a small live tail above the prompt. On completion this becomes
 		// append-only terminal scrollback, including one complete native image.
-		text := m.log.render(max(1, m.width-1), m.color, m.sourceMode, m.hideThinking, true)
+		text := m.log.render(width, m.color, m.sourceMode, m.hideThinking, true)
 		text = ansi.Strip(text)
 		tail := strings.Split(strings.Trim(text, "\n"), "\n")
-		count := min(max(1, m.height-m.rows-3), 10)
 		if len(tail) > count {
 			tail = tail[len(tail)-count:]
 		}
 		for _, line := range tail {
-			lines = append(lines, ansi.Truncate(line, max(1, m.width-1), "…"))
+			lines = append(lines, ansi.Truncate(line, width, "…"))
 		}
 	}
-	lines = append(lines, m.editor.View())
-	status := "Enter send · Ctrl+G editor · /settings"
-	if m.cancel != nil {
-		status = m.workingStatus(max(1, m.width-1))
-	}
-	if m.copyStatus != "" {
-		status = m.copyStatus
-	}
-	lines = append(lines, ansi.Truncate(status, max(1, m.width-1), "…"))
+	lines = append(lines, menu...)
+	lines = append(lines, m.editor.View(), status)
 	return strings.Join(lines, "\n")
 }

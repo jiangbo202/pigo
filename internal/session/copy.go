@@ -2,6 +2,7 @@ package session
 
 import (
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -10,6 +11,7 @@ import (
 
 type Checkpoint struct {
 	ID, Parent, ForkFrom, Prompt, Status string
+	UserID                               string
 	At                                   time.Time
 	Depth                                int
 }
@@ -23,10 +25,10 @@ func (j *Journal) Checkpoints() (items []Checkpoint, current string) {
 		ancestor := lineage[record.Parent]
 		switch record.Kind {
 		case User:
-			ancestor.ForkFrom, ancestor.Prompt = record.Parent, record.Message.Blocks[0].Value
+			ancestor.ForkFrom, ancestor.Prompt, ancestor.UserID = record.Parent, record.Message.Blocks[0].Value, record.ID
 		case End:
 			item := Checkpoint{
-				ID: record.ID, Parent: ancestor.ID, ForkFrom: ancestor.ForkFrom, Prompt: ancestor.Prompt,
+				ID: record.ID, Parent: ancestor.ID, ForkFrom: ancestor.ForkFrom, Prompt: ancestor.Prompt, UserID: ancestor.UserID,
 				Status: record.Value, At: record.At, Depth: ancestor.Depth + 1,
 			}
 			items = append(items, item)
@@ -52,9 +54,19 @@ func (s Store) Copy(source *Journal, workspace, through string, ephemeral bool) 
 		id = record.Parent
 	}
 	slices.Reverse(records)
+	labels := make(map[string]string)
+	ancestors := make(map[string]bool, len(records))
+	for _, record := range records {
+		ancestors[record.ID] = true
+	}
+	for _, record := range source.entries {
+		if record.Kind == Label && ancestors[record.TargetID] {
+			labels[record.TargetID] = record.Value
+		}
+	}
 	if ephemeral {
 		target := NewMemory(workspace)
-		return target, target.copyAncestry(records)
+		return target, target.copyAncestry(records, labels)
 	}
 	dir := s.workspaceDir(workspace)
 	if !s.Flat {
@@ -80,7 +92,7 @@ func (s Store) Copy(source *Journal, workspace, through string, ephemeral bool) 
 			target.Close()
 		}
 	}()
-	if err := target.copyAncestry(records); err != nil {
+	if err := target.copyAncestry(records, labels); err != nil {
 		return nil, err
 	}
 	path := filepath.Join(dir, target.Header.ID+".jsonl")
@@ -96,20 +108,28 @@ func (s Store) Copy(source *Journal, workspace, through string, ephemeral bool) 
 	return target, nil
 }
 
-func (j *Journal) copyAncestry(records []Record) error {
+func (j *Journal) copyAncestry(records []Record, labels map[string]string) error {
 	for _, record := range records {
 		position, err := j.validate(record)
 		if err != nil {
 			return err
 		}
-		if err := j.write(record); err != nil {
+		if err := j.writeReplay(record); err != nil {
 			return err
 		}
 		j.apply(record, position)
 	}
 	if j.pos.running {
-		_, err := j.Recover()
-		return err
+		if _, err := j.Recover(); err != nil {
+			return err
+		}
+	}
+	for _, id := range slices.Sorted(maps.Keys(labels)) {
+		if labels[id] != "" {
+			if err := j.LabelEntry(id, labels[id]); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }

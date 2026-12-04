@@ -48,12 +48,12 @@ var builtInSlashCommands = []slashCommand{
 }
 
 func (m *screen) updateCompletion() {
-	if m.cancel != nil {
-		m.completion = slashCompletion{}
+	if m.updateFileCompletion() {
 		return
 	}
-	if !m.updateFileCompletion() {
-		m.filePaths = nil
+	m.filePaths = nil
+	m.completion = slashCompletion{}
+	if m.cancel == nil {
 		m.updateSlashCompletion(m.editor.Value())
 	}
 }
@@ -102,7 +102,7 @@ func (m *screen) updateSlashCompletion(value string) {
 
 func (m *screen) completeSlashKey(msg tea.KeyMsg) bool {
 	completion := &m.completion
-	if len(completion.matches) == 0 || m.cancel != nil {
+	if len(completion.matches) == 0 || (m.cancel != nil && !completion.file) {
 		return false
 	}
 	switch msg.Type {
@@ -143,12 +143,25 @@ func (m *screen) completeSlashKey(msg tea.KeyMsg) bool {
 }
 
 func (m *screen) slashMenu(pager string, width int) string {
-	completion := m.completion
-	if len(completion.matches) == 0 || m.cancel != nil {
+	rows := strings.Split(pager, "\n")
+	menu := m.completionRows(width, len(rows))
+	if len(menu) == 0 {
 		return pager
 	}
-	rows := strings.Split(pager, "\n")
-	count := min(max(3, m.run.settings.AutocompleteItems), len(rows), len(completion.matches))
+	copy(rows[len(rows)-len(menu):], menu)
+	return strings.Join(rows, "\n")
+}
+
+func (m *screen) completionRows(width, limit int) []string {
+	completion := m.completion
+	if len(completion.matches) == 0 || (m.cancel != nil && !completion.file) || m.review != nil || m.canceling {
+		return nil
+	}
+	count := min(max(3, m.run.settings.AutocompleteItems), limit, len(completion.matches))
+	if count <= 0 {
+		return nil
+	}
+	rows := make([]string, count)
 	start := max(0, completion.selected-count+1)
 	visible := completion.matches[start : start+count]
 	nameWidth := 0
@@ -166,7 +179,7 @@ func (m *screen) slashMenu(pager string, width int) string {
 			description := strings.ReplaceAll(terminalText(command.description), "\n", " ")
 			line += strings.Repeat(" ", max(0, nameWidth+2-ansi.StringWidth(label))) + m.style(description, "gray")
 		}
-		rows[len(rows)-count+i] = ansi.Truncate(line, width, "…")
+		rows[i] = ansi.Truncate(line, width, "…")
 	}
-	return strings.Join(rows, "\n")
+	return rows
 }

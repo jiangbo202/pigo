@@ -1,9 +1,13 @@
 package extensions
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/png"
 	"os"
 	"path/filepath"
 	"strings"
@@ -106,16 +110,21 @@ func TestExtensionVersionMismatch(t *testing.T) {
 
 func TestExtensionReturnsImagesAndDetails(t *testing.T) {
 	// Exercise a response larger than the old text-only frame limit.
-	const script = `printf '%s' '{"id":2,"result":{"status":"ok","output":"captured","images":[{"media_type":"image/png","data":"'
-awk 'BEGIN { for (i=0; i<32769; i++) printf "AAAA" }'
-printf '%s\n' '"}],"details":{"width":640}}}'`
+	var data bytes.Buffer
+	encoder := png.Encoder{CompressionLevel: png.NoCompression}
+	if err := encoder.Encode(&data, image.NewRGBA(image.Rect(0, 0, 240, 240))); err != nil {
+		t.Fatal(err)
+	}
+	script := fmt.Sprintf(`printf '%%s
+' '{"id":2,"result":{"status":"ok","output":"captured","images":[{"media_type":"image/png","data":"%s"}],"details":{"width":640}}}'`,
+		base64.StdEncoding.EncodeToString(data.Bytes()))
 	e, err := Load(extensionFixture(t, 1, handshake, script))
 	if err != nil {
 		t.Fatal(err)
 	}
 	out := e.call(t.Context(), "listen", json.RawMessage(`{"text":"check"}`))
 	if out.Status != model.ToolOK || !out.ValidPayload() || len(out.Images) != 1 ||
-		len(out.Images[0].Data) != 32769*3 || string(out.Details) != `{"width":640}` {
+		!bytes.Equal(out.Images[0].Data, data.Bytes()) || string(out.Details) != `{"width":640}` {
 		t.Fatalf("unexpected extension result status=%s output=%q images=%d details=%s", out.Status, out.Output, len(out.Images), out.Details)
 	}
 }
