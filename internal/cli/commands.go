@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -118,6 +119,26 @@ func (a App) Run(ctx context.Context, args []string) int {
 	add(packages, "disable ID", "Deactivate a package", "package-disable", "", true)
 	add(group("config", "Inspect effective configuration"), "show", "Show settings and their sources", "show-config", "true", false)
 	add(group("resource", "Discover available extension resources"), "list", "List skills, templates, themes and extensions", "resources", "true", false)
+
+	var updateMain bool
+	update := &cobra.Command{
+		Use:   "update",
+		Short: "Update Pigo itself using Go",
+		Long:  "Update the running Pigo executable using Go. By default, select the latest tagged version. Use --main to follow GitHub's main branch. Updates never downgrade the installed version.",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if err := updatePigo(cmd.Context(), updateMain, cmd.OutOrStdout(), cmd.ErrOrStderr()); err != nil {
+				code := exitRun
+				if errors.Is(err, context.Canceled) {
+					code = exitCanceled
+				}
+				exit = a.fail(code, err)
+			}
+			return nil
+		},
+	}
+	update.Flags().BoolVar(&updateMain, "main", false, "update from the GitHub main branch")
+	root.AddCommand(update)
 
 	_ = root.RegisterFlagCompletionFunc("model", func(_ *cobra.Command, _ []string, prefix string) ([]string, cobra.ShellCompDirective) {
 		return a.completeModels(*agentDir, prefix), cobra.ShellCompDirectiveNoFileComp

@@ -39,4 +39,18 @@ Add `~/.local/bin` to `PATH` to run `pigo` from any project directory, or run `~
 
 If you already have Go 1.27.4 or later, run `go install github.com/jiangbo202/pigo/cmd/pigo@latest`. To build from source, run `go build -o ./pigo ./cmd/pigo` at the repository root.
 
+## Update Pigo
+
+Self-updating requires `go` on your `PATH` and write access to the directory containing the current Pigo executable.
+
+```sh
+pigo update         # Update to the latest stable tag
+pigo update --main  # Update from the GitHub main branch
+pigo --version
+```
+
+Pigo builds and verifies the candidate before replacing the current executable. It skips identical and older versions. Your settings, sessions, and extensions stay in their original directories.
+
+If your installed version predates the `update` command, install a main-branch build that includes it with `go install github.com/jiangbo202/pigo/cmd/pigo@main`.
+
 [Get started after installing](README.en.md#quick-start)

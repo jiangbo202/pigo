@@ -2,6 +2,7 @@
 
 ## 未发布
 
+- 新增 `pigo update`，通过 Go 将当前二进制更新到最新正式标签，加 `--main` 可跟随 GitHub 主分支。更新会跳过相同或更旧的版本。 [更新指南](install.md#更新-pigo)
 - CLI 和 Go SDK 共用自定义模型客户端的构造逻辑，两者都应用兼容端点的 token 字段和流式用量设置。SDK 新增可通过 `errors.As` 获取的 `RunError`。
 - Go SDK 新增 `Session.Snapshot()` 和 `Session.WaitIdle(ctx)`，宿主可以读取运行中状态并等待取消后的清理完成。
 - Go SDK 新增 `Session.Steer(text)` 和 `Session.FollowUp(text)`，可补充当前任务的指令或排队自动跟进。`WaitIdle(ctx)` 会等待自动跟进完成。 [Go SDK 指南](sdk.md)

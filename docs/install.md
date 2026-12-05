@@ -39,4 +39,18 @@ archive=pigo_vX.Y.Z_darwin_arm64.tar.gz
 
 已有 Go 1.27.4 或更新版本时，可以运行 `go install github.com/jiangbo202/pigo/cmd/pigo@latest`。从源码构建可在仓库根目录运行 `go build -o ./pigo ./cmd/pigo`。
 
+## 更新 Pigo
+
+支持自更新的 Pigo 可以通过 Go 更新本体。运行时需要在 `PATH` 中能找到 `go`，并有权限写入当前 Pigo 可执行文件所在的目录。
+
+```sh
+pigo update         # 更新到最新正式标签
+pigo update --main  # 更新到 GitHub main 分支
+pigo --version
+```
+
+Pigo 先构建并校验候选版本，再替换当前运行的二进制。`update` 会跳过相同或更旧的版本。配置、会话和扩展保留在原目录。
+
+如果已安装的版本还没有 `update` 命令，可以先用 `go install github.com/jiangbo202/pigo/cmd/pigo@main` 安装包含该命令的主分支版本。
+
 [安装后开始使用](../README.md#快速开始)
