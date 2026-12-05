@@ -18,6 +18,7 @@
 <p align="center">
   <a href="docs/install.md">安装</a> ·
   <a href="docs/usage.md">使用指南</a> ·
+  <a href="docs/sdk.md">Go SDK</a> ·
   <a href="docs/extensions.md">扩展</a> ·
   <a href="docs/README.en.md">English</a>
 </p>

@@ -4,6 +4,7 @@
 
 - [安装 Pigo](install.md) 从 GitHub Releases 下载安装包、校验文件，或使用 Go 安装。 [English](install.en.md)
 - [日常使用](usage.md) 查阅常用命令、会话操作和脚本调用。
+- [Go SDK](sdk.md) 在 Go 程序里接入 Pigo，观察运行、补充指令和排队跟进。
 - [RPC 断线重连](message-system/events.md#rpc-断线重连) 查看运行快照字段及事件接续方式。
 - [安装与开发扩展](extensions.md) 安装扩展包、实现工具协议和发布版本。
 

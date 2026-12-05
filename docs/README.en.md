@@ -26,6 +26,6 @@ Use `pigo package install` to install a local package directory or a GitHub Rele
 
 ## Documentation
 
-[Documentation index](README.md) · [Architecture and task flow](architecture.md) · [Contributing](development.md) · [Changelog](CHANGELOG.md)
+[Documentation index](README.md) · [Go SDK guide (Chinese, with Go examples)](sdk.md) · [Architecture and task flow](architecture.md) · [Contributing](development.md) · [Changelog](CHANGELOG.md)
 
 Pigo is licensed under the MIT License. Its interaction design and architecture draw on Pi. [License](../LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md) · [Report a security issue](SECURITY.md)

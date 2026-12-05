@@ -43,6 +43,7 @@ flowchart TD
 
 - CLI 装配模型、工作区和工具。会话层为 Agent 接入上下文准备、溢出恢复和事件落盘。各入口保留自己的交互策略。终端负责草稿和快捷键，RPC 负责按会话排队和发布通知，SDK 宿主可传入工具、命令、审批和观察回调。 [运行入口](../internal/cli/cli.go) · [会话服务](../internal/session/service.go) · [SDK](../sdk/sdk.go)
 - 兼容端点的 `maxTokensField` 和 `omitStreamUsage` 在 CLI 和 SDK 中由同一构造函数解释。SDK 可继续注入 `Provider`、`Client` 和目录发现回调。 [客户端构造](../internal/model/provider/configured.go)
+- SDK 复用 Agent 每轮的补充指令入口。自动跟进在同一会话里发起新运行，整批运行共用一次 `Prompt` 的上下文和空闲等待。 [SDK 嵌入入口](../internal/cli/embedded.go) · [SDK 队列](sdk.md#在运行中发送消息)
 - JSONL 保存会话内容和分支位置，偏移索引用于加速列表。RPC 的运行文本与近期事件保存在进程内，供客户端断线重连。进程重启后的恢复使用 JSONL。 [会话索引](message-system/session-tree.md#会话列表与索引) · [RPC 重连](message-system/events.md#rpc-断线重连)
 
 ## 改代码并跑测试的时序

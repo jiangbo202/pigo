@@ -49,7 +49,9 @@ pigo --mode json --no-session -p '用一句话介绍 Pigo'
 
 CLI 和 Go SDK 读取 `models.json` 中相同的兼容端点选项，包括 `maxTokensField` 和 `omitStreamUsage`。通过 CLI 添加自定义端点时，这两个选项分别对应 `--max-tokens-field` 和 `--omit-stream-usage`。
 
-Go SDK 的模型运行错误可用 `errors.As` 读取 `*sdk.RunError`，其 `Code`、`Category` 和 `Message` 分别表示退出码、错误类别和脱敏消息。调用方主动取消时仍可用 `errors.Is(err, context.Canceled)` 判断。
+### Go SDK 的运行与消息队列
+
+Go 宿主可以用 `Steer` 补充当前运行的指令，用 `FollowUp` 排队等当前运行成功后执行。用 `Snapshot` 读取运行状态，用 `WaitIdle` 等待自动跟进及清理完成。 [Go SDK 指南与代码示例](sdk.md)
 
 ### 运行事件
 

@@ -26,12 +26,13 @@ cp -R testdata/repair/. "$fixture"
 
 ```sh
 go test ./sdk -run 'TestConfiguredEndpointRequestOptions|TestRunErrorKeepsCategoryAndRedactsCredentials'
+go test -race ./sdk -run 'TestSessionSnapshotAndWaitIdle|TestSnapshotUsesResumedModel|TestObserverCanCloseSession|TestSDKPromptQueue'
 go test ./internal/cli -run 'TestRPCSnapshotRecoversRunTextBeyondEventWindow|TestScreenCompletesWorkspaceDirectoriesAndFiles|TestFileCompletionIgnoresCanceledScan'
 go test ./internal/session -run 'TestSessionIndexRebuildsAndTracksRename|TestSessionIndexReadsFormattedRecordsAndIgnoresUncommittedTail'
 go test ./internal/extensions
 ```
 
-SDK 回归检查默认与旧版兼容端点的请求字段，以及错误类别和凭据脱敏。RPC 回归发送 100 个文本片段，检查超过最近事件窗口后仍可恢复分轮文本。会话索引回归覆盖改名、损坏重建和未提交尾记录。
+SDK 回归检查默认与旧版兼容端点的请求字段、错误类别和凭据脱敏，也验证补充指令的送达、逐条及合并跟进、取消或失败后的队列清理。RPC 回归发送 100 个文本片段，检查超过最近事件窗口后仍可恢复分轮文本。会话索引回归覆盖改名、损坏重建和未提交尾记录。
 
 ## 性能基准
 

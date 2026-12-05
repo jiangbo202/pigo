@@ -19,7 +19,9 @@ run_started
 run_finished
 ```
 
-重试通过 `retry_scheduled` 告知原因、次数、上限和等待时间。压缩使用 `compaction_started` 与 `compaction_finished` 表示开始和结果，原因分为 `manual`、`threshold` 和 `overflow`。RPC 的 `run_finished` 表示本次运行结束，`session/idle` 表示会话已空闲且没有自动接续的任务。收到前者后，已排队的跟进仍可触发下一次运行；客户端可用 `pending_count` 识别剩余队列。待发送消息按会话隔离，切回原会话可继续处理其队列。SDK 的观察回调可以调用 `Close()` 取消运行，运行退出时释放会话资源。 [RPC 生命周期](../../internal/cli/rpc.go) · [运行事件用法](../usage.md#运行事件)
+重试通过 `retry_scheduled` 告知原因、次数、上限和等待时间。压缩使用 `compaction_started` 与 `compaction_finished` 表示开始和结果，原因分为 `manual`、`threshold` 和 `overflow`。RPC 的 `run_finished` 表示本次运行结束，`session/idle` 表示会话已空闲且没有自动接续的任务。收到前者后，已排队的跟进仍可触发下一次运行。客户端可用 `pending_count` 识别剩余队列。待发送消息按会话隔离，切回原会话可继续处理其队列。 [RPC 生命周期](../../internal/cli/rpc.go) · [运行事件用法](../usage.md#运行事件)
+
+Go SDK 通过 `sdk.Steered` 通知补充指令已进入对话。跟进任务会发出自己的 `sdk.RunStarted` 和 `sdk.RunFinished`。宿主在同步回调之外调用 `WaitIdle`，可以等待整批运行收尾。观察回调可调用 `Close()` 取消运行，运行退出时释放会话资源。 [SDK 运行与队列](../sdk.md)
 
 ## RPC 断线重连
 

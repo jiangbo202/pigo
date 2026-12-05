@@ -29,12 +29,30 @@ type Embedded struct {
 	mu      sync.Mutex
 	state   sync.Mutex
 	cancel  context.CancelFunc
+	runDone chan struct{}
+	input   *embeddedInput
+	current SessionSnapshot
 	closing bool
 	r       invocation
 	journal *session.Journal
 	closed  bool
 	approve approval
 	observe func(agent.Event)
+}
+
+type embeddedInput struct {
+	ctx      context.Context
+	queue    messageQueue
+	steering bool
+}
+
+// SessionSnapshot is a value copy of the embedded session's public state.
+type SessionSnapshot struct {
+	SessionID string
+	Model     string
+	RunID     string
+	Busy      bool
+	Closed    bool
 }
 
 func OpenEmbedded(o EmbedOptions) (*Embedded, error) {
@@ -76,14 +94,39 @@ func OpenEmbedded(o EmbedOptions) (*Embedded, error) {
 	if err := r.discoverResources(); err != nil {
 		return nil, err
 	}
-	return &Embedded{r: r, approve: o.Approve, observe: o.Observe}, nil
+	return &Embedded{
+		r: r, approve: o.Approve, observe: o.Observe,
+		current: SessionSnapshot{Model: r.effectiveModel(nil)},
+	}, nil
 }
 
 func (e *Embedded) Run(ctx context.Context, prompt string, compact bool) (outputText string, runErr error) {
 	if !e.mu.TryLock() {
 		return "", errors.New("session is busy")
 	}
-	defer e.mu.Unlock()
+	var done chan struct{}
+	defer func() {
+		if done == nil {
+			e.mu.Unlock()
+			return
+		}
+		e.state.Lock()
+		defer e.state.Unlock()
+		e.cancel, e.runDone = nil, nil
+		e.input = nil
+		e.current.Busy = false
+		if e.journal != nil {
+			e.current.SessionID = e.journal.Header.ID
+		}
+		if e.closing {
+			if err := e.closeLocked(); err != nil {
+				runErr = errors.Join(runErr, err)
+			}
+		}
+		// Release the run lock before a waiter can submit another prompt.
+		e.mu.Unlock()
+		close(done)
+	}()
 	if e.closed {
 		return "", errors.New("session is closed")
 	}
@@ -94,40 +137,112 @@ func (e *Embedded) Run(ctx context.Context, prompt string, compact bool) (output
 		return "", errors.New("no active conversation to compact")
 	}
 	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	r := e.r
+	r.modelOverride = r.effectiveModel(e.journal)
 	e.state.Lock()
 	if e.closing {
 		e.state.Unlock()
-		cancel()
 		return "", errors.New("session is closed")
 	}
-	e.cancel = cancel
+	done = make(chan struct{})
+	e.cancel, e.runDone = cancel, done
+	e.current.Busy, e.current.RunID = true, ""
+	e.current.Model = r.modelOverride
+	if !compact {
+		e.input = &embeddedInput{ctx: ctx, steering: true}
+		r.pending = &e.input.queue
+	}
 	e.state.Unlock()
-	defer func() {
-		cancel()
-		e.state.Lock()
-		defer e.state.Unlock()
-		e.cancel = nil
-		if e.closing {
-			if err := e.closeLocked(); err != nil {
-				runErr = errors.Join(runErr, err)
-			}
-		}
-	}()
 	var output bytes.Buffer
-	r := e.r
 	r.Output = &output
 	r.settings.Stream = false
-	if e.observe != nil {
-		r.observer = func(_ context.Context, event agent.Event) error { e.observe(cloneEvent(event)); return nil }
+	var reportedRun string
+	r.observer = func(_ context.Context, event agent.Event) error {
+		if event.RunID != reportedRun || event.Type == agent.RunFinished {
+			reportedRun = event.RunID
+			e.state.Lock()
+			e.current.SessionID, e.current.RunID = event.SessionID, event.RunID
+			if event.Type == agent.RunFinished && e.input != nil {
+				e.input.steering = false
+				if event.Status != agent.Succeeded {
+					e.input = nil
+				}
+			}
+			e.state.Unlock()
+		}
+		if e.observe != nil {
+			e.observe(cloneEvent(event))
+		}
+		return nil
 	}
-	if err := r.executePrompt(ctx, &e.journal, prompt, compact, e.approve, nil); err != nil {
+	execute := func(text string, compact bool) error {
+		err := r.executePrompt(ctx, &e.journal, text, compact, e.approve, nil)
+		if err == nil {
+			return nil
+		}
 		r.fail(err.Code, errors.New(err.Message))
 		if ctx.Err() != nil {
-			return "", ctx.Err()
+			return ctx.Err()
 		}
+		return err
+	}
+	if err := execute(prompt, compact); err != nil {
 		return "", err
 	}
-	return output.String(), nil
+	reply := output.String()
+	for {
+		next, err := e.nextFollowUp(r.settings.FollowUpMode == "all")
+		if err != nil || len(next) == 0 {
+			return reply, err
+		}
+		// Follow-up replies are delivered by Observe. Do not buffer their output.
+		r.Output = io.Discard
+		if err := ctx.Err(); err != nil {
+			return reply, err
+		}
+		if err := execute(queueText(next), false); err != nil {
+			return reply, fmt.Errorf("follow-up: %w", err)
+		}
+	}
+}
+
+func (e *Embedded) nextFollowUp(all bool) ([]queuedMessage, error) {
+	e.state.Lock()
+	defer e.state.Unlock()
+	input := e.input
+	if input == nil {
+		return nil, nil
+	}
+	input.queue.take("steering", true)
+	next := input.queue.take("follow-up", all)
+	if len(next) > 0 && input.ctx.Err() != nil {
+		e.input = nil
+		return nil, input.ctx.Err()
+	}
+	if len(next) == 0 {
+		e.input = nil
+	} else {
+		input.steering = true
+	}
+	return next, nil
+}
+
+func (e *Embedded) QueueInput(kind, text string) error {
+	e.state.Lock()
+	defer e.state.Unlock()
+	if e.closing {
+		return errors.New("session is closed")
+	}
+	input := e.input
+	if input == nil || (kind == "steering" && !input.steering) {
+		return errors.New("no active prompt accepting " + kind)
+	}
+	if err := input.ctx.Err(); err != nil {
+		return err
+	}
+	_, err := input.queue.add(kind, text)
+	return err
 }
 
 func cloneEvent(event agent.Event) agent.Event {
@@ -198,7 +313,33 @@ func (e *Embedded) Resume(id string) error {
 		e.journal.Close()
 	}
 	e.journal = j
+	modelName := e.r.effectiveModel(j)
+	e.state.Lock()
+	e.current.SessionID, e.current.Model, e.current.RunID = j.Header.ID, modelName, ""
+	e.state.Unlock()
 	return nil
+}
+
+func (e *Embedded) Snapshot() SessionSnapshot {
+	e.state.Lock()
+	defer e.state.Unlock()
+	return e.current
+}
+
+func (e *Embedded) WaitIdle(ctx context.Context) error {
+	for {
+		e.state.Lock()
+		done := e.runDone
+		e.state.Unlock()
+		if done == nil {
+			return nil
+		}
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 }
 
 func (e *Embedded) SessionID() string {
@@ -249,6 +390,10 @@ func (e *Embedded) SetRegistry(registry *model.Registry) error {
 		return err
 	}
 	e.r = next
+	modelName := next.effectiveModel(e.journal)
+	e.state.Lock()
+	e.current.Model = modelName
+	e.state.Unlock()
 	return nil
 }
 
@@ -264,11 +409,15 @@ func (e *Embedded) Close() error {
 	e.state.Unlock()
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	e.state.Lock()
+	defer e.state.Unlock()
 	return e.closeLocked()
 }
 
 func (e *Embedded) closeLocked() error {
 	e.closed = true
+	e.current.Closed = true
+	e.current.SessionID, e.current.RunID = "", ""
 	if e.journal == nil {
 		return nil
 	}

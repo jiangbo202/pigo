@@ -22,31 +22,32 @@ import (
 )
 
 type (
-	Provider       = model.Provider
-	Metadata       = model.Metadata
-	Capabilities   = model.Capabilities
-	Thinking       = model.Thinking
-	Client         = model.Client
-	Request        = model.Request
-	Result         = model.Result
-	Message        = model.Message
-	Block          = model.Block
-	Image          = model.Image
-	Usage          = model.Usage
-	Role           = model.Role
-	StopReason     = model.StopReason
-	ToolCall       = model.ToolCall
-	Outcome        = model.Outcome
-	Tool           = tools.ExtensionTool
-	Field          = tools.Field
-	Permission     = tools.Permission
-	Event          = agent.Event
-	EventType      = agent.EventType
-	RetryInfo      = agent.RetryInfo
-	CompactionInfo = agent.CompactionInfo
-	RunStatus      = agent.RunStatus
-	RunError       = cli.RunError
-	SessionInfo    = session.Item
+	Provider        = model.Provider
+	Metadata        = model.Metadata
+	Capabilities    = model.Capabilities
+	Thinking        = model.Thinking
+	Client          = model.Client
+	Request         = model.Request
+	Result          = model.Result
+	Message         = model.Message
+	Block           = model.Block
+	Image           = model.Image
+	Usage           = model.Usage
+	Role            = model.Role
+	StopReason      = model.StopReason
+	ToolCall        = model.ToolCall
+	Outcome         = model.Outcome
+	Tool            = tools.ExtensionTool
+	Field           = tools.Field
+	Permission      = tools.Permission
+	Event           = agent.Event
+	EventType       = agent.EventType
+	RetryInfo       = agent.RetryInfo
+	CompactionInfo  = agent.CompactionInfo
+	RunStatus       = agent.RunStatus
+	RunError        = cli.RunError
+	SessionInfo     = session.Item
+	SessionSnapshot = cli.SessionSnapshot
 )
 
 const (
@@ -67,6 +68,7 @@ const (
 	TextDelta          = agent.TextDelta
 	TurnFinished       = agent.TurnFinished
 	TurnCompleted      = agent.TurnCompleted
+	Steered            = agent.Steered
 	CompactionStarted  = agent.CompactionStarted
 	CompactionFinished = agent.CompactionFinished
 	RetryScheduled     = agent.RetryScheduled
@@ -166,6 +168,8 @@ func Open(opts Options) (*Session, error) {
 	return s, nil
 }
 
+// Prompt runs text and any queued follow-ups with ctx. It returns the initial
+// run's reply, even if a follow-up fails. Follow-up replies are sent to Observe.
 func (s *Session) Prompt(ctx context.Context, text string) (string, error) {
 	return s.core.Run(ctx, text, false)
 }
@@ -174,6 +178,24 @@ func (s *Session) Cancel()                           { s.core.Cancel() }
 func (s *Session) Resume(id string) error            { return s.core.Resume(id) }
 func (s *Session) ID() string                        { return s.core.SessionID() }
 func (s *Session) List() ([]SessionInfo, error)      { return s.core.List() }
+
+// Steer queues plain text for the next turn of an active prompt run.
+// Observe receives a Steered event when the text enters the conversation.
+// Steering still queued when the run ends is discarded.
+func (s *Session) Steer(text string) error { return s.core.QueueInput("steering", text) }
+
+// FollowUp queues text to run automatically after the active prompt succeeds.
+// The session's follow-up mode controls whether messages are sent separately
+// or together. Failed or canceled work discards remaining queued messages.
+func (s *Session) FollowUp(text string) error { return s.core.QueueInput("follow-up", text) }
+
+// Snapshot returns session identity, selected model, latest run identity and
+// lifecycle flags. It is safe to call while a run or an Observe callback is active.
+func (s *Session) Snapshot() SessionSnapshot { return s.core.Snapshot() }
+
+// WaitIdle waits for model work, automatic follow-ups and cleanup, or until ctx ends.
+// Call it outside synchronous Observe and Approve callbacks.
+func (s *Session) WaitIdle(ctx context.Context) error { return s.core.WaitIdle(ctx) }
 
 // Close cancels an active run and releases its resources as the run unwinds.
 // It may be called from an Observe callback.

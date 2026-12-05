@@ -3,6 +3,8 @@
 ## 未发布
 
 - CLI 和 Go SDK 共用自定义模型客户端的构造逻辑，两者都应用兼容端点的 token 字段和流式用量设置。SDK 新增可通过 `errors.As` 获取的 `RunError`。
+- Go SDK 新增 `Session.Snapshot()` 和 `Session.WaitIdle(ctx)`，宿主可以读取运行中状态并等待取消后的清理完成。
+- Go SDK 新增 `Session.Steer(text)` 和 `Session.FollowUp(text)`，可补充当前任务的指令或排队自动跟进。`WaitIdle(ctx)` 会等待自动跟进完成。 [Go SDK 指南](sdk.md)
 - RPC 客户端可以请求当前运行的分轮文本，并从快照序号接续事件。
 - 会话列表使用可重建的偏移索引，RPC 列表按当前工作目录查找。会话复制与导入共用校验及落盘逻辑。
 - 终端先显示当前目录的文件候选，再后台补充跨目录结果。普通模式显示候选菜单和工具审批，并复用已排版的历史。
