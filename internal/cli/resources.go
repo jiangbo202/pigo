@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/spf13/pflag"
 
@@ -295,18 +297,31 @@ func (r invocation) addResources(ctx context.Context, registry *tools.Registry) 
 			return "", err
 		}
 	}
+	var automatic []resources.Item
 	for _, item := range r.resources.Items {
-		if !item.AutoStart || seen[item.Name] {
-			continue
+		if item.AutoStart && !seen[item.Name] {
+			automatic = append(automatic, item)
 		}
-		if err := r.registerExtension(ctx, registry, item); err != nil {
-			if ctx.Err() != nil {
-				return "", ctx.Err()
+	}
+	const maxConcurrentProbes = 4
+	for start := 0; start < len(automatic); start += maxConcurrentProbes {
+		items := automatic[start:min(start+maxConcurrentProbes, len(automatic))]
+		probes := make([]extensionProbe, len(items))
+		var group sync.WaitGroup
+		for i, item := range items {
+			group.Go(func() { probes[i] = probeExtension(ctx, item) })
+		}
+		group.Wait()
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		for _, probe := range probes {
+			if err := r.registerProbedExtension(registry, probe); err != nil {
+				if errors.Is(err, extensions.ErrBashApproval) {
+					return "", err
+				}
+				r.notices([]string{err.Error() + "; extension skipped"})
 			}
-			if errors.Is(err, extensions.ErrBashApproval) {
-				return "", err
-			}
-			r.notices([]string{err.Error() + "; extension skipped"})
 		}
 	}
 	if len(skills) > 0 {
@@ -315,12 +330,32 @@ func (r invocation) addResources(ctx context.Context, registry *tools.Registry) 
 	return "", nil
 }
 
-func (r invocation) registerExtension(ctx context.Context, registry *tools.Registry, item resources.Item) error {
+type extensionProbe struct {
+	extension extensions.Extension
+	elapsed   time.Duration
+	err       error
+}
+
+func probeExtension(ctx context.Context, item resources.Item) extensionProbe {
 	e, err := extensions.Load(item)
 	if err != nil {
-		return fmt.Errorf("extension %s: %w", item.Name, err)
+		return extensionProbe{err: fmt.Errorf("extension %s: %w", item.Name, err)}
 	}
-	if r.settings.LogLevel == "debug" {
+	started := time.Now()
+	err = e.Probe(ctx)
+	if err != nil {
+		err = fmt.Errorf("extension %s handshake: %w", item.Name, err)
+	}
+	return extensionProbe{extension: e, elapsed: time.Since(started), err: err}
+}
+
+func (r invocation) registerExtension(ctx context.Context, registry *tools.Registry, item resources.Item) error {
+	return r.registerProbedExtension(registry, probeExtension(ctx, item))
+}
+
+func (r invocation) registerProbedExtension(registry *tools.Registry, probe extensionProbe) error {
+	e := probe.extension
+	if r.settings.LogLevel == "debug" && e.ID != "" {
 		var names []string
 		if len(e.BashApprovalPatterns) != 0 {
 			names = append(names, "bash approval")
@@ -328,10 +363,11 @@ func (r invocation) registerExtension(ctx context.Context, registry *tools.Regis
 		for _, tool := range e.Tools {
 			names = append(names, tool.Name+"("+string(tool.Permission)+")")
 		}
-		r.notices([]string{fmt.Sprintf("starting authorized extension %s %s from %s at %s; capabilities: %s", e.ID, e.Version, item.Origin, item.Path, strings.Join(names, ", "))})
+		r.notices([]string{fmt.Sprintf("probed authorized extension %s %s from %s at %s; capabilities: %s; handshake_ms=%d ok=%t",
+			e.ID, e.Version, e.Item.Origin, e.Item.Path, strings.Join(names, ", "), probe.elapsed.Milliseconds(), probe.err == nil)})
 	}
-	if err := e.Probe(ctx); err != nil {
-		return fmt.Errorf("extension %s handshake: %w", item.Name, err)
+	if probe.err != nil {
+		return probe.err
 	}
 	return e.Register(registry)
 }

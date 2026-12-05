@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"image"
 	"image/png"
 	"os"
@@ -14,6 +15,58 @@ import (
 	"github.com/jiangbo202/pigo/internal/model"
 	"github.com/jiangbo202/pigo/internal/session"
 )
+
+func TestRPCSnapshotRecoversRunTextBeyondEventWindow(t *testing.T) {
+	t.Chdir(t.TempDir())
+	release := make(chan struct{})
+	var want strings.Builder
+	for i := range 100 {
+		fmt.Fprintf(&want, "片段 %03d ", i)
+	}
+	app := stage4App(t, modeClient(func(ctx context.Context, _ model.Request, text func(string) error) (model.Result, error) {
+		for i := range 100 {
+			if err := text(fmt.Sprintf("片段 %03d ", i)); err != nil {
+				return model.Result{}, err
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return model.Result{}, ctx.Err()
+		case <-release:
+		}
+		return textReply(want.String(), func(string) error { return nil })
+	}), "", &bytes.Buffer{}, &bytes.Buffer{})
+	p := newPeer(t, app, "--agent-dir", t.TempDir(), "--no-session")
+	p.write(1, "initialize", map[string]int{"protocol_version": 1})
+	p.response(1)
+	p.write(2, "prompt", map[string]string{"text": "snapshot test"})
+	p.response(2)
+	for p.notification("run/event")["event"].(map[string]any)["text"] != "片段 099 " {
+	}
+	p.write(3, "session/snapshot", nil)
+	legacy := p.response(3)["result"].(map[string]any)
+	if _, ok := legacy["run_text"]; ok {
+		t.Fatal("legacy snapshot unexpectedly includes the new payload")
+	}
+	p.write(4, "session/snapshot", map[string]bool{"include_run_text": true})
+	state := p.response(4)["result"].(map[string]any)
+	turn := state["run_text"].([]any)[0].(map[string]any)
+	if state["first_event_seq"].(float64) <= 1 || len(state["events"].([]any)) != 64 ||
+		turn["text"] != want.String() || turn["completed"] != false {
+		t.Fatalf("incomplete recovery snapshot: %+v", turn)
+	}
+	close(release)
+	p.terminal()
+	p.write(5, "session/snapshot", map[string]bool{"include_run_text": true})
+	state = p.response(5)["result"].(map[string]any)
+	turn = state["run_text"].([]any)[0].(map[string]any)
+	if turn["text"] != want.String() || turn["completed"] != true {
+		t.Fatal("finished turn should contain the final reply exactly once")
+	}
+	p.write(6, "shutdown", nil)
+	p.response(6)
+	<-p.done
+}
 
 func TestRPCForkClearsOldRunEvents(t *testing.T) {
 	t.Chdir(t.TempDir())

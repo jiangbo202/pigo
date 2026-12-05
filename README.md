@@ -1,30 +1,55 @@
-# Pigo
+<p align="center">
+  <img src="docs/assets/pigo-mark.svg" alt="Pigo 终端标识" width="112" height="112">
+</p>
 
-简体中文 · [English](docs/README.en.md)
+<h1 align="center">Pigo</h1>
 
-Pigo 是用 Go 编写的终端编程助手。它能读取项目文件、编辑代码、运行测试，并在退出后恢复工作会话。
+<p align="center">
+  <strong>用 Go 编写的终端编程助手</strong><br>
+  在项目目录读代码、改文件、跑测试，退出后可以继续上次的工作。
+</p>
+
+<p align="center">
+  <a href="https://github.com/jiangbo202/pigo/releases"><img alt="GitHub Releases" src="https://img.shields.io/badge/Releases-download-0E7490?style=flat-square"></a>
+  <a href="docs/install.md#go-install"><img alt="Go" src="https://img.shields.io/badge/built%20with-Go-0369A1?style=flat-square&amp;logo=go&amp;logoColor=white"></a>
+  <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/license-MIT-6D28D9?style=flat-square"></a>
+</p>
+
+<p align="center">
+  <a href="docs/install.md">安装</a> ·
+  <a href="docs/usage.md">使用指南</a> ·
+  <a href="docs/extensions.md">扩展</a> ·
+  <a href="docs/README.en.md">English</a>
+</p>
 
 ## 快速开始
 
-1. 从已发布版本的 GitHub Releases 下载预编译包，**无需安装 Go**。发行目标为 macOS Apple Silicon 和 Linux x86-64。 [下载页面](https://github.com/jiangbo202/pigo/releases) · [安装与校验指南](docs/install.md)
-2. 在目标项目目录运行 `pigo`。输入 `/login` 配置 API Key 或登录 ChatGPT，再用 `/model` 选择模型。
-3. 发一条任务，例如「阅读这个项目，告诉我程序入口在哪里、怎样运行测试」。
+1. 从 [GitHub Releases](https://github.com/jiangbo202/pigo/releases) 下载预编译包。macOS Apple Silicon 和 Linux x86-64 可直接安装，**无需 Go**。 [安装与校验指南](docs/install.md)
+2. 在项目目录启动 Pigo。
 
-已有 Go 环境的开发者也可以用 `go install`。 [Go 安装与源码构建](docs/install.md#go-install)
+   ```sh
+   cd /path/to/project
+   pigo
+   ```
+3. 输入 `/login` 设置 API Key 或登录 ChatGPT，再用 `/model` 选模型。可以先问「这个项目的入口在哪里，怎样运行测试？」
+
+已有 Go 环境也可以用 `go install`。 [Go 安装与源码构建](docs/install.md#go-install)
 
 ## 主要能力
 
-- **终端工作流**。流式 Markdown，支持文件引用、图片附件、运行中补充指令与下一条任务排队。
-- **可恢复的会话**。用 `/resume` 继续，用 `/tree` 浏览分支，支持上下文压缩和 JSONL、HTML 导出。
-- **模型与集成**。支持多家供应商和本地端点，也可通过 CLI、stdio RPC 或 Go SDK 接入。
+| 能力 | 可以做什么 |
+| --- | --- |
+| **终端交互** | 流式显示 Markdown，用 `@` 引用文件或附带图片。运行时可以补充指令，也可以排队等当前任务结束后发送。 |
+| **会话恢复** | 用 `/resume` 继续任务，用 `/tree` 浏览分支。支持上下文压缩和 JSONL、HTML 导出。 |
+| **模型与集成** | 连接托管供应商或兼容的本地端点，通过 CLI、stdio RPC 或 Go SDK 接入。 |
 
-Pigo CLI 默认允许模型调用 Bash。内置文件修改工具在交互模式下仍按各自权限请求确认。 [日常使用与常用命令](docs/usage.md)
+> Pigo CLI 默认允许模型调用 Bash。交互模式下，内置文件修改工具按各自的设置请求审批。 [使用与权限](docs/usage.md#在终端里工作)
 
 ## 扩展
 
-用 `pigo package install` 安装本地目录或 GitHub Release 中的扩展包，安装后默认启用。第三方可用 Go、Python 等语言实现工具，通过 **stdio JSONL v1** 接入 Pigo。 [安装与开发扩展](docs/extensions.md)
+用 `pigo package install` 安装本地或 GitHub Release 扩展包，安装后默认启用。扩展包可以提供工具、Skill、提示模板和主题。Go、Python 等语言编写的工具可以通过 **stdio JSONL v1** 接入。 [安装与开发扩展](docs/extensions.md)
 
-## 文档
+## 文档与贡献
 
 [文档索引](docs/README.md) · [架构与任务时序](docs/architecture.md) · [开发与贡献](docs/development.md) · [变更记录](docs/CHANGELOG.md)
 

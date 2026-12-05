@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"os"
 	"os/signal"
@@ -15,6 +14,7 @@ import (
 	"github.com/jiangbo202/pigo/internal/model"
 	"github.com/jiangbo202/pigo/internal/model/chatcompletions"
 	"github.com/jiangbo202/pigo/internal/model/messages"
+	"github.com/jiangbo202/pigo/internal/model/provider"
 )
 
 func run() int {
@@ -32,19 +32,7 @@ func run() int {
 		Input: os.Stdin, Output: os.Stdout, Diagnostics: os.Stderr, Env: os.Getenv,
 		Models: registry, DefaultModel: config.DefaultModel,
 		Compat: func(spec config.ProviderSpec) (model.Client, error) {
-			switch spec.Protocol {
-			case "openai-chat-completions":
-				if spec.Flavor == "deepseek" {
-					return chatcompletions.NewClient(httpClient, spec.Endpoint, true), nil
-				}
-				return chatcompletions.NewCompatibleClient(httpClient, spec.Endpoint, chatcompletions.Compatibility{
-					LegacyMaxTokens: spec.MaxTokensField == "max_tokens", OmitStreamUsage: spec.OmitStreamUsage,
-				}), nil
-			case messages.Protocol:
-				return messages.NewClient(httpClient, spec.Endpoint), nil
-			default:
-				return nil, fmt.Errorf("unsupported protocol %q", spec.Protocol)
-			}
+			return provider.ConfiguredClient(httpClient, spec)
 		},
 	}
 	return app.Run(ctx, os.Args[1:])

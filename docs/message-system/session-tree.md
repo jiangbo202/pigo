@@ -15,6 +15,12 @@
 
 RPC 提供 `session/tree`、`session/branch`、`session/fork` 和 `session/label`。带摘要的分支切换先返回接受状态，最后通过 `session/operation` 返回结果。返回的 `draft_image_count` 表示恢复的图片数量，下一条 RPC `prompt` 可设置 `use_draft_images: true` 发送这些图片。想同时理解上下文编辑、压缩和提示快照，可以先在树中切换一次，再观察当前路径上有哪些对应记录。 [终端入口](../../internal/cli/session_nav.go) · [分支摘要](../../internal/cli/branch_summary.go) · [祖先复制](../../internal/session/copy.go) · [RPC 分派](../../internal/cli/rpc.go)
 
+## 会话列表与索引
+
+Pigo 以工作目录对新会话分组，并兼容旧版平铺的会话文件。RPC 的 `session/list` 和 `pigo --continue` 按当前工作目录查找。每个会话目录可生成 `.index-v1.json`，内部保存会话文件的身份、大小、修改时间，以及文件头、首条用户消息和最新名称的位置。索引只保存位置和文件元数据。 [会话目录](../../internal/session/store.go) · [偏移索引](../../internal/session/index_cache.go)
+
+暖缓存从 JSONL 读取所需的片段。索引缺失、损坏或会话文件发生变化时，Pigo 会重新扫描并尽力更新索引。JSONL 始终是恢复、分叉和导出的依据，备份会话时保留原始 JSONL 即可。列表扫描与恢复都只采用以换行结束的记录。 [列表扫描](../../internal/session/index.go) · [会话恢复](../../internal/session/journal.go) · [索引回归](../../internal/session/session_test.go)
+
 ## 与 Pi 的差异
 
 | 行为 | Pigo | Pi |

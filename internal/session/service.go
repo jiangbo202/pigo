@@ -80,6 +80,27 @@ func (s Service) Observe(_ context.Context, event agent.Event) error {
 	return nil
 }
 
+// RunObserver records durable events before publishing them. A host may show
+// the tool preview before recording its intent, while execution still waits
+// for both steps to succeed.
+func (s Service) RunObserver(beforeIntent, publish agent.Observer, publishFailure func(context.Context, agent.Event)) agent.Observer {
+	return func(ctx context.Context, event agent.Event) error {
+		if event.Type == agent.ToolStarted && beforeIntent != nil {
+			if err := beforeIntent(ctx, event); err != nil {
+				return err
+			}
+		}
+		if err := s.Observe(ctx, event); err != nil {
+			if event.Type == agent.RunFinished && publishFailure != nil {
+				event.Status, event.Err = agent.Failed, err
+				publishFailure(ctx, event)
+			}
+			return err
+		}
+		return publish(ctx, event)
+	}
+}
+
 // Recover completes the active interrupted run in the journal. It never
 // dispatches calls, including those with a durable intent.
 func (j *Journal) Recover() ([]string, error) {
@@ -358,6 +379,15 @@ type Context struct {
 	Key                string
 	Notify             func(string)
 	Service            Service
+}
+
+func (c Context) Run(ctx context.Context, runner agent.Runner, request model.Request, prompt string) (model.Result, error) {
+	runner.PrepareTurn = c.Prepare
+	runner.RecoverOverflow = c.RecoverOverflow
+	runner.BeforeRequest = func(input model.Request) error {
+		return c.Service.RecordPromptSnapshot(prompt, input.Tools)
+	}
+	return runner.Run(ctx, c.Service.Journal.Header.ID, request)
 }
 
 func (c Context) Prepare(ctx context.Context, request model.Request) (model.Request, error) {

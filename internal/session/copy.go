@@ -3,8 +3,6 @@ package session
 import (
 	"errors"
 	"maps"
-	"os"
-	"path/filepath"
 	"slices"
 	"time"
 )
@@ -68,56 +66,14 @@ func (s Store) Copy(source *Journal, workspace, through string, ephemeral bool) 
 		target := NewMemory(workspace)
 		return target, target.copyAncestry(records, labels)
 	}
-	dir := s.workspaceDir(workspace)
-	if !s.Flat {
-		if _, err := isWorkspaceDir(dir); err != nil {
-			return nil, err
-		}
-	}
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return nil, err
-	}
-	stage, err := os.MkdirTemp(dir, ".copy-")
-	if err != nil {
-		return nil, err
-	}
-	defer os.RemoveAll(stage)
-	target, err := Create(stage, workspace)
-	if err != nil {
-		return nil, err
-	}
-	published := false
-	defer func() {
-		if !published {
-			target.Close()
-		}
-	}()
-	if err := target.copyAncestry(records, labels); err != nil {
-		return nil, err
-	}
-	path := filepath.Join(dir, target.Header.ID+".jsonl")
-	if err := os.Link(target.Path(), path); err != nil {
-		return nil, err
-	}
-	if err := syncDir(dir); err != nil {
-		_ = os.Remove(path)
-		return nil, err
-	}
-	target.storagePath = path
-	published = true
-	return target, nil
+	return s.publish(workspace, func(target *Journal) error {
+		return target.copyAncestry(records, labels)
+	})
 }
 
 func (j *Journal) copyAncestry(records []Record, labels map[string]string) error {
-	for _, record := range records {
-		position, err := j.validate(record)
-		if err != nil {
-			return err
-		}
-		if err := j.writeReplay(record); err != nil {
-			return err
-		}
-		j.apply(record, position)
+	if err := j.replay(records); err != nil {
+		return err
 	}
 	if j.pos.running {
 		if _, err := j.Recover(); err != nil {

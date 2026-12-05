@@ -37,6 +37,47 @@ func (s Store) Create(workspace string) (*Journal, error) {
 	return Create(dir, workspace)
 }
 
+// publish builds a private journal in the destination filesystem and exposes
+// it only after all records have been written.
+func (s Store) publish(workspace string, populate func(*Journal) error) (*Journal, error) {
+	dir := s.workspaceDir(workspace)
+	if !s.Flat {
+		if _, err := isWorkspaceDir(dir); err != nil {
+			return nil, err
+		}
+	}
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return nil, err
+	}
+	stage, err := os.MkdirTemp(dir, ".session-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(stage)
+	target, err := Create(stage, workspace)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if target.storagePath == "" {
+			target.Close()
+		}
+	}()
+	if err := populate(target); err != nil {
+		return nil, err
+	}
+	path := filepath.Join(dir, target.Header.ID+".jsonl")
+	if err := os.Link(target.Path(), path); err != nil {
+		return nil, err
+	}
+	if err := syncDir(dir); err != nil {
+		_ = os.Remove(path)
+		return nil, err
+	}
+	target.storagePath = path
+	return target, nil
+}
+
 func isWorkspaceDir(path string) (bool, error) {
 	info, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {

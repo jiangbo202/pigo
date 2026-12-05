@@ -19,7 +19,7 @@ import (
 	"github.com/jiangbo202/pigo/internal/tools"
 )
 
-func extensionFixture(t *testing.T, version int, handshake, call string) resources.Item {
+func extensionFixture(t testing.TB, version int, handshake, call string) resources.Item {
 	t.Helper()
 	user := t.TempDir()
 	dir := filepath.Join(user, "extensions", "fixture")
@@ -49,6 +49,24 @@ func extensionFixture(t *testing.T, version int, handshake, call string) resourc
 }
 
 const handshake = `{"id":1,"result":{"protocol_version":1,"extension_id":"fixture"}}`
+
+func BenchmarkExtensionHandshake(b *testing.B) {
+	e, err := Load(extensionFixture(b, Version, handshake, "exit 0"))
+	if err != nil {
+		b.Fatal(err)
+	}
+	for _, count := range []int{1, 4} {
+		b.Run(fmt.Sprintf("%d-extensions", count), func(b *testing.B) {
+			for b.Loop() {
+				for range count {
+					if err := e.Probe(b.Context()); err != nil {
+						b.Fatal(err)
+					}
+				}
+			}
+		})
+	}
+}
 
 func TestExtensionSuccessProtocolFailureAndCancel(t *testing.T) {
 	for _, test := range []struct {

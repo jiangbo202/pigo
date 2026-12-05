@@ -4,7 +4,6 @@ package sdk
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -17,6 +16,7 @@ import (
 	"github.com/jiangbo202/pigo/internal/model"
 	"github.com/jiangbo202/pigo/internal/model/chatcompletions"
 	"github.com/jiangbo202/pigo/internal/model/messages"
+	"github.com/jiangbo202/pigo/internal/model/provider"
 	"github.com/jiangbo202/pigo/internal/session"
 	"github.com/jiangbo202/pigo/internal/tools"
 )
@@ -45,6 +45,7 @@ type (
 	RetryInfo      = agent.RetryInfo
 	CompactionInfo = agent.CompactionInfo
 	RunStatus      = agent.RunStatus
+	RunError       = cli.RunError
 	SessionInfo    = session.Item
 )
 
@@ -152,14 +153,7 @@ func Open(opts Options) (*Session, error) {
 	s.core, err = cli.OpenEmbedded(cli.EmbedOptions{
 		App: cli.App{DefaultModel: config.DefaultModel, Models: registry, Env: env, Diagnostics: opts.Diagnostics, HostTools: opts.Tools, HostCommands: hostCommands,
 			Compat: func(spec config.ProviderSpec) (model.Client, error) {
-				switch spec.Protocol {
-				case "openai-chat-completions":
-					return chatcompletions.NewClient(httpClient, spec.Endpoint, spec.Flavor == "deepseek"), nil
-				case messages.Protocol:
-					return messages.NewClient(httpClient, spec.Endpoint), nil
-				default:
-					return nil, fmt.Errorf("unsupported API protocol %q", spec.Protocol)
-				}
+				return provider.ConfiguredClient(httpClient, spec)
 			},
 		},
 		Workspace: work, AgentDir: dir, Model: opts.Model, NoSession: opts.NoSession,

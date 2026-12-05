@@ -339,24 +339,31 @@ func (r *invocation) runPrompt(ctx context.Context, active **session.Journal, pr
 }
 
 func (r *invocation) runPromptWithAttachments(ctx context.Context, active **session.Journal, prompt string, compact bool, approve approval, images []model.Block) int {
+	if err := r.executePrompt(ctx, active, prompt, compact, approve, images); err != nil {
+		return r.fail(err.Code, errors.New(err.Message))
+	}
+	return exitOK
+}
+
+func (r *invocation) executePrompt(ctx context.Context, active **session.Journal, prompt string, compact bool, approve approval, images []model.Block) *RunError {
 	a, sf, cwd := r.App, r.sf, r.workspace.CWD
 	journal := *active
 	modelName := r.effectiveModel(journal)
 	selection, err := a.Models.Lookup(modelName)
 	if err != nil {
 		if strings.HasPrefix(modelName, "chatgpt/") {
-			return a.fail(exitUsage, fmt.Errorf("ChatGPT model %s is unavailable. Choose /model or %s", modelName, errChatGPTLogin))
+			return newRunError(exitUsage, fmt.Errorf("ChatGPT model %s is unavailable. Choose /model or %s", modelName, errChatGPTLogin))
 		}
-		return a.fail(exitUsage, err)
+		return newRunError(exitUsage, err)
 	}
 	blocks, err := promptAttachments(cwd, prompt, selection.Model.SupportsImages, images)
 	if err != nil {
-		return a.fail(exitUsage, err)
+		return newRunError(exitUsage, err)
 	}
 	thinking, fast := r.modelOptions(journal, modelName, selection.Model)
 	credentials, err := config.LoadCredentials(r.agentDir)
 	if err != nil {
-		return a.fail(exitUsage, err)
+		return newRunError(exitUsage, err)
 	}
 	provider, _, _ := strings.Cut(modelName, "/")
 	var key string
@@ -366,18 +373,18 @@ func (r *invocation) runPromptWithAttachments(ctx context.Context, active **sess
 		tokens, err := r.chatGPTToken(ctx)
 		if err != nil {
 			if errors.Is(err, context.Canceled) {
-				return a.fail(exitCanceled, errors.New("request canceled"))
+				return newRunError(exitCanceled, errors.New("request canceled"))
 			}
-			return a.fail(exitRun, err)
+			return newRunError(exitRun, err)
 		}
 		key = tokens.Access
 	default:
 		key, err = r.resolveAPIKey(ctx, credentials[provider], selection.Credential)
 		if err != nil {
 			if errors.Is(err, context.Canceled) {
-				return a.fail(exitCanceled, errors.New("request canceled"))
+				return newRunError(exitCanceled, errors.New("request canceled"))
 			}
-			return a.fail(exitRun, fmt.Errorf("%w for %s. Re-enter the command with /login %s or restart Pigo", err, provider, provider))
+			return newRunError(exitRun, fmt.Errorf("%w for %s. Re-enter the command with /login %s or restart Pigo", err, provider, provider))
 		}
 	}
 	secrets := r.runSecrets(key, selection.Credential, credentials)
@@ -386,19 +393,19 @@ func (r *invocation) runPromptWithAttachments(ctx context.Context, active **sess
 		r.report.Protocol = diagnosticModel(selection.Protocol, nil)
 	}
 	if key == "" && !selection.NoAuth {
-		return a.fail(exitUsage, fmt.Errorf("set %s to use model %s or run /login %s in the interactive terminal", selection.Credential, modelName, provider))
+		return newRunError(exitUsage, fmt.Errorf("set %s to use model %s or run /login %s in the interactive terminal", selection.Credential, modelName, provider))
 	}
-	failRun := func(err error) int {
+	failRun := func(err error) *RunError {
 		switch {
 		case errors.Is(err, context.Canceled):
 			if err == context.Canceled {
 				err = errors.New("request canceled")
 			}
-			return a.fail(exitCanceled, errors.New(redact(err.Error(), secrets)))
+			return redactRunError(exitCanceled, err, secrets)
 		case err == context.DeadlineExceeded:
-			return a.fail(exitRun, errors.New("model request timed out"))
+			return &RunError{Code: exitRun, Category: "timeout", Message: "model request timed out"}
 		default:
-			return a.fail(exitRun, errors.New(redact(err.Error(), secrets)))
+			return redactRunError(exitRun, err, secrets)
 		}
 	}
 
@@ -408,7 +415,7 @@ func (r *invocation) runPromptWithAttachments(ctx context.Context, active **sess
 	if selection.Model.SupportsTools {
 		registry, err = tools.Open(cwd, tools.Policy{Write: r.settings.Write || approve != nil, Overwrite: r.settings.Overwrite || approve != nil, Shell: r.settings.Bash || approve != nil})
 		if err != nil {
-			return a.fail(exitRun, errors.New("cannot open the working directory"))
+			return newRunError(exitRun, errors.New("cannot open the working directory"))
 		}
 		defer registry.Close()
 		skillContext, err = r.addResources(ctx, registry)
@@ -417,7 +424,7 @@ func (r *invocation) runPromptWithAttachments(ctx context.Context, active **sess
 		}
 		toolSet = registry.Definitions()
 	} else if r.settings.Write || (r.settings.Bash && r.settings.Sources["permissions.bash"] != "") {
-		return a.fail(exitUsage, errors.New("selected model does not support tool calls"))
+		return newRunError(exitUsage, errors.New("selected model does not support tool calls"))
 	}
 	var names []string
 	for _, tool := range toolSet {
@@ -548,24 +555,9 @@ func (r *invocation) runPromptWithAttachments(ctx context.Context, active **sess
 		}
 		return nil
 	}
-	observe := func(ctx context.Context, event agent.Event) error {
-		rawEvent := event
+	publish := func(ctx context.Context, event agent.Event) error {
 		event = redactEvent(event, secrets)
-		if event.Type != agent.ToolStarted {
-			if err := service.Observe(ctx, rawEvent); err != nil {
-				if event.Type == agent.RunFinished {
-					event.Status, event.Err = agent.Failed, err
-					if r.mode == "json" {
-						_ = writeEvent(encoder, event, secrets, time.Since(started))
-					}
-					if r.observer != nil {
-						_ = r.observer(ctx, event)
-					}
-				}
-				return err
-			}
-		}
-		if r.observer != nil && event.Type != agent.ToolStarted {
+		if r.observer != nil && (event.Type != agent.ToolStarted || r.mode != "json" && r.view == nil) {
 			if err := r.observer(ctx, event); err != nil {
 				return err
 			}
@@ -575,19 +567,9 @@ func (r *invocation) runPromptWithAttachments(ctx context.Context, active **sess
 				modelName, event.RunID, time.Since(started).Milliseconds(), event.Status, errorCategory(event.Err))
 		}
 		if r.mode == "json" {
-			if event.Type == agent.ToolStarted {
-				if err := service.Observe(ctx, rawEvent); err != nil {
-					return err
-				}
-			}
 			return writeEvent(encoder, event, secrets, time.Since(started))
 		}
 		if r.view != nil {
-			if event.Type == agent.ToolStarted {
-				if err := service.Observe(ctx, rawEvent); err != nil {
-					return err
-				}
-			}
 			return r.view.event(event, secrets)
 		}
 		switch event.Type {
@@ -599,21 +581,6 @@ func (r *invocation) runPromptWithAttachments(ctx context.Context, active **sess
 			if stream {
 				return writeText(event.Text)
 			}
-		case agent.ToolStarted:
-			if event.Text != "" {
-				preview := terminalText(redact(event.Text, secrets))
-				_, err := fmt.Fprintln(a.Diagnostics, preview)
-				if err != nil {
-					return err
-				}
-			}
-			if err := service.Observe(ctx, rawEvent); err != nil {
-				return err
-			}
-			if r.observer != nil {
-				return r.observer(ctx, event)
-			}
-			return nil
 		case agent.ToolFinished:
 			if event.Outcome.Name != "read" {
 				name := terminalText(redact(event.Outcome.Name, secrets))
@@ -627,6 +594,23 @@ func (r *invocation) runPromptWithAttachments(ctx context.Context, active **sess
 		}
 		return nil
 	}
+	beforeIntent := func(_ context.Context, event agent.Event) error {
+		if r.mode == "json" || r.view != nil || event.Text == "" {
+			return nil
+		}
+		_, err := fmt.Fprintln(a.Diagnostics, terminalText(redact(event.Text, secrets)))
+		return err
+	}
+	publishFailure := func(ctx context.Context, event agent.Event) {
+		event = redactEvent(event, secrets)
+		if r.mode == "json" {
+			_ = writeEvent(encoder, event, secrets, time.Since(started))
+		}
+		if r.observer != nil {
+			_ = r.observer(ctx, event)
+		}
+	}
+	observe := service.RunObserver(beforeIntent, publish, publishFailure)
 	if compact {
 		compactCtx, cancel := agent.WithRunTimeout(ctx, r.settings.Timeout)
 		compactCtx, _ = agent.WithEventStream(compactCtx, journal.Header.ID, observe)
@@ -639,7 +623,7 @@ func (r *invocation) runPromptWithAttachments(ctx context.Context, active **sess
 			return failRun(err)
 		}
 		if strings.TrimSpace(prompt) == "" {
-			return exitOK
+			return nil
 		}
 	}
 	if err := service.BeginBlocks(blocks, cwd); err != nil {
@@ -655,18 +639,13 @@ func (r *invocation) runPromptWithAttachments(ctx context.Context, active **sess
 	}
 	runner := agent.Runner{
 		Model: redactingClient{Client: selection.Client, secrets: secrets}, Key: key, Tools: registry,
-		Limits:      agent.Limits{Turns: r.settings.MaxTurns, Calls: r.settings.MaxToolCalls, OutputBytes: r.settings.MaxOutputBytes, Duration: r.settings.Timeout},
-		Approve:     r.approval(approve, registry),
-		PrepareTurn: lifecycle.Prepare,
-		BeforeRequest: func(input model.Request) error {
-			return service.RecordPromptSnapshot(promptText, input.Tools)
-		},
-		RecoverOverflow: lifecycle.RecoverOverflow,
+		Limits:          agent.Limits{Turns: r.settings.MaxTurns, Calls: r.settings.MaxToolCalls, OutputBytes: r.settings.MaxOutputBytes, Duration: r.settings.Timeout},
+		Approve:         r.approval(approve, registry),
 		PollSteering:    r.pollSteering(),
 		PendingSteering: r.pendingSteering(),
 		Observe:         observe,
 	}
-	result, err := runner.Run(withBashSession(ctx, journal, modelName, selection.Model.ID, thinking), journal.Header.ID, request)
+	result, err := lifecycle.Run(withBashSession(ctx, journal, modelName, selection.Model.ID, thinking), runner, request, promptText)
 	if err != nil {
 		if r.view != nil {
 			// A persistence error can prevent delivery of the terminal event.
@@ -678,25 +657,25 @@ func (r *invocation) runPromptWithAttachments(ctx context.Context, active **sess
 
 	result.Message = service.RedactMessage(result.Message)
 	if r.mode == "json" {
-		return exitOK
+		return nil
 	}
 	if r.view != nil {
 		if err := r.view.final(result); err != nil {
 			return failRun(err)
 		}
-		return exitOK
+		return nil
 	}
 	if !stream || !printed {
 		for _, block := range result.Message.Blocks {
 			if err := writeText(block.Value); err != nil {
-				return a.fail(exitRun, errors.New("cannot write model output"))
+				return newRunError(exitRun, errors.New("cannot write model output"))
 			}
 		}
 	}
 	if err := endLine(); err != nil {
-		return a.fail(exitRun, errors.New("cannot write model output"))
+		return newRunError(exitRun, errors.New("cannot write model output"))
 	}
-	return exitOK
+	return nil
 }
 
 func (a App) fail(code int, err error) int {

@@ -14,11 +14,11 @@
 | 浏览分支或手动压缩旧历史 | 使用 `/tree` 或 `/compact` |
 | 配置本地模型或查看设置来源 | 运行 `pigo model add --help` 或 `pigo config show` |
 
-运行中可以继续用 `@` 选择文件或用 Ctrl+V 粘贴截图。带文件引用或截图的消息会等当前任务结束后发送，文件内容在实际发送时读取。用 Ctrl+Q 或 `/queue` 查看队列，按 Enter 取回所选消息，按 Delete 移除。Alt+↑ 取回草稿能容纳的待发消息。
+输入 `@` 会先显示当前目录的候选，跨目录结果随后补齐。按 Enter 或 Tab 进入目录或插入文件。运行中可以继续选文件或用 Ctrl+V 粘贴截图。带文件引用或截图的消息会等当前任务结束后发送，文件内容在实际发送时读取。用 Ctrl+Q 或 `/queue` 查看队列，按 Enter 取回所选消息，按 Delete 移除。Alt+↑ 取回草稿能容纳的待发消息。
 
 Pigo CLI 默认直接执行模型请求的 Bash 命令。用 `pigo --allow-bash=false` 启动可恢复逐次确认，或在用户级 `settings.json` 中设置 `"permissions": {"bash": false}`。无审批界面时，这项设置会禁用模型的 Bash 工具。若只想审批特定命令，可以安装 [Bash 审批示例](extensions.md#bash-审批示例)。内置文件修改工具有各自的审批设置。Go SDK 仍通过 `AllowBash` 或用户设置启用 Bash。
 
-已有会话按工作目录保存在 `~/.pigo/agent/sessions/`。要临时运行，可加 `--no-session`。
+已有会话按工作目录保存在 `~/.pigo/agent/sessions/`。备份会话时保留 JSONL 文件即可，列表索引可从会话文件重建。要临时运行，可加 `--no-session`。 [会话索引](message-system/session-tree.md#会话列表与索引)
 
 在 `/tree` 里选中旧用户消息，会回到该消息之前，并把原文放回输入框。编辑后发送即可在同一会话创建新分支。选中助手消息时，从该回复之后继续。选用 `Switch with summary` 可以把离开分支的摘要带到目标位置。会话树切换对话历史，磁盘上的工作区文件保留当前状态。
 
@@ -47,6 +47,10 @@ pigo --mode json --no-session -p '用一句话介绍 Pigo'
 
 可通过 stdio RPC 管理运行与会话，或通过 Go SDK 在程序内使用 Pigo。 [RPC 客户端示例](../examples/rpc_client.py) · [架构与任务时序](architecture.md)
 
+CLI 和 Go SDK 读取 `models.json` 中相同的兼容端点选项，包括 `maxTokensField` 和 `omitStreamUsage`。通过 CLI 添加自定义端点时，这两个选项分别对应 `--max-tokens-field` 和 `--omit-stream-usage`。
+
+Go SDK 的模型运行错误可用 `errors.As` 读取 `*sdk.RunError`，其 `Code`、`Category` 和 `Message` 分别表示退出码、错误类别和脱敏消息。调用方主动取消时仍可用 `errors.Is(err, context.Canceled)` 判断。
+
 ### 运行事件
 
 JSON、RPC 和 Go SDK 通过会话 ID、运行 ID、轮次 ID 和递增的 `seq` 关联同一任务。`turn_finished` 表示模型回复已完成。随后的 `turn_completed` 表示这一轮的工具结果已记录，并附带 `tool_results`。没有工具调用时，`turn_completed` 紧跟模型回复。中途失败或取消的轮次可能缺少 `turn_completed`，运行结果以 `run_finished` 为准。
@@ -54,3 +58,5 @@ JSON、RPC 和 Go SDK 通过会话 ID、运行 ID、轮次 ID 和递增的 `seq`
 `compaction_started` 在发出摘要请求前发布，`compaction_finished` 报告摘要保存成功或失败、取消等结果。`compaction.reason` 为 `manual`、`threshold` 或 `overflow`。单独运行 `--compact` 时，压缩事件使用自己的运行 ID。`retry_scheduled` 带原因、重试次数、上限及等待毫秒数，覆盖暂时性故障和压缩后的溢出恢复。
 
 RPC 的 `session/idle` 在当前操作结束且没有自动接续的跟进任务时发送。`pending_count` 提供仍在等待用户处理的队列条数，例如取消后留下的消息。
+
+握手响应声明 `session/snapshot/run_text` 能力时，客户端可请求 `include_run_text: true` 恢复当前运行的分轮回复。快照字段和事件接续方式见协议说明。 [RPC 断线重连](message-system/events.md#rpc-断线重连)

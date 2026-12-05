@@ -21,12 +21,32 @@ type transcriptChunk struct {
 	imageWidth int
 }
 
+const maxTranscriptPrefixBytes = 1 << 20
+
+type transcriptRenderOptions struct {
+	width        int
+	color        bool
+	source       bool
+	hideThinking bool
+	imageMode    imagePreviewMode
+	previewWidth int
+	previewOff   bool
+}
+
+type transcriptPrefix struct {
+	options transcriptRenderOptions
+	chunks  int
+	text    string
+}
+
 type transcriptLog struct {
 	chunks       []transcriptChunk
 	latestReply  string
 	size         int
 	width        int
+	color        bool
 	renderer     *glamour.TermRenderer
+	prefix       transcriptPrefix
 	imageMode    imagePreviewMode
 	previewWidth int
 	previewOff   bool
@@ -53,6 +73,9 @@ func (l *transcriptLog) append(chunk screenOutput) {
 		l.chunks = append(l.chunks, transcriptChunk{screenOutput: chunk})
 	}
 	l.size += len(chunk.text)
+	if l.size > screenScrollback {
+		l.prefix = transcriptPrefix{}
+	}
 	for l.size > screenScrollback {
 		excess := l.size - screenScrollback
 		first := &l.chunks[0]
@@ -80,6 +103,7 @@ func (l *transcriptLog) append(chunk screenOutput) {
 				live++
 				if live > 8 {
 					part.image, part.rendered = nil, ""
+					l.prefix = transcriptPrefix{}
 					break
 				}
 			}
@@ -94,12 +118,32 @@ func imageOutput(block model.Block) screenOutput {
 }
 
 func (l *transcriptLog) render(width int, color, source, hideThinking, includePrivate bool) string {
-	if !source && (l.renderer == nil || l.width != width) {
-		l.width = width
+	if !source && (l.renderer == nil || l.width != width || l.color != color) {
+		l.width, l.color = width, color
 		l.renderer = newMarkdownRenderer(width, color)
 		for i := range l.chunks {
 			if l.chunks[i].markdown {
 				l.chunks[i].rendered = ""
+			}
+		}
+	}
+	start, cacheThrough := 0, -1
+	var prefix string
+	options := transcriptRenderOptions{
+		width: width, color: color, source: source, hideThinking: hideThinking,
+		imageMode: l.imageMode, previewWidth: l.previewWidth, previewOff: l.previewOff,
+	}
+	if includePrivate {
+		if l.prefix.options == options {
+			start, prefix = l.prefix.chunks, l.prefix.text
+		}
+		// A panel, help block or image flushes the preceding wrapped text.
+		// Keep the final chunk outside the cache because streaming can extend it.
+		for i := len(l.chunks) - 2; i >= start; i-- {
+			part := &l.chunks[i]
+			if part.panel != noPanel || part.help || part.image != nil {
+				cacheThrough = i
+				break
 			}
 		}
 	}
@@ -108,7 +152,12 @@ func (l *transcriptLog) render(width int, color, source, hideThinking, includePr
 		output.WriteString(ansi.Wrap(strings.ReplaceAll(text.String(), "\t", "    "), width, ""))
 		text.Reset()
 	}
-	for i := range l.chunks {
+	for i := start; i < len(l.chunks); i++ {
+		if i == cacheThrough+1 && cacheThrough >= 0 && len(prefix)+output.Len() <= maxTranscriptPrefixBytes {
+			prefix += output.String()
+			l.prefix = transcriptPrefix{options: options, chunks: i, text: prefix}
+			output.Reset()
+		}
 		part := &l.chunks[i]
 		if part.private && !includePrivate {
 			continue
@@ -185,7 +234,7 @@ func (l *transcriptLog) render(width int, color, source, hideThinking, includePr
 		text.WriteString(part.rendered)
 	}
 	flushText()
-	return output.String()
+	return prefix + output.String()
 }
 
 func renderPanel(output *strings.Builder, value string, width int, color bool, panel transcriptPanel) {

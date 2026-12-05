@@ -168,6 +168,36 @@ func TestSessionIndexReadsFormattedRecordsAndIgnoresUncommittedTail(t *testing.T
 	}
 }
 
+func TestSessionIndexRebuildsAndTracksRename(t *testing.T) {
+	dir := t.TempDir()
+	j, err := Create(dir, t.TempDir())
+	must(t, err)
+	defer j.Close()
+	complete(t, j, "中文预览", "reply")
+	check := func(name string) {
+		t.Helper()
+		items, warnings, err := List(dir)
+		must(t, err)
+		if len(warnings) != 0 || len(items) != 1 || items[0].Name != name || items[0].Preview != "中文预览" {
+			t.Fatalf("index = %+v; warnings = %v", items, warnings)
+		}
+	}
+	must(t, j.SetName("旧名称"))
+	check("旧名称")
+	check("旧名称")
+	index := filepath.Join(dir, sessionIndexName)
+	data, err := os.ReadFile(index)
+	must(t, err)
+	if bytes.Contains(data, []byte("中文预览")) || bytes.Contains(data, []byte("旧名称")) {
+		t.Fatal("index contains conversation content")
+	}
+	must(t, j.SetName("新名称"))
+	check("新名称")
+	must(t, os.WriteFile(index, []byte("corrupt index"), 0600))
+	check("新名称")
+	check("新名称")
+}
+
 func TestJournalRepairAndRejectDamage(t *testing.T) {
 	for _, name := range []string{"tail", "future", "older", "middle", "wrong parent", "duplicate ID"} {
 		t.Run(name, func(t *testing.T) {

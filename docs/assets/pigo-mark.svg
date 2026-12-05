@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" role="img" aria-labelledby="title">
+  <title id="title">Pigo</title>
+  <rect x="5" y="5" width="118" height="118" rx="28" fill="#111827" stroke="#334155" stroke-width="2"/>
+  <path d="M39 93V37h23a15 15 0 0 1 0 30H39" fill="none" stroke="#72E2D0" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="m55 45 8 7-8 7" fill="none" stroke="#C4B5FD" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M72 93h18" fill="none" stroke="#C4B5FD" stroke-width="7" stroke-linecap="round"/>
+</svg>

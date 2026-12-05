@@ -2,12 +2,36 @@ package session
 
 import (
 	"errors"
+	"os"
 	"strings"
 	"testing"
 
 	"github.com/jiangbo202/pigo/internal/agent"
 	"github.com/jiangbo202/pigo/internal/model"
 )
+
+func TestSessionPublishDiscardsPartialJournal(t *testing.T) {
+	store := Store{Dir: t.TempDir()}
+	workspace := t.TempDir()
+	failure := errors.New("failed to populate journal")
+	journal, err := store.publish(workspace, func(target *Journal) error {
+		if err := (Service{Journal: target}).Begin("first message", workspace); err != nil {
+			return err
+		}
+		items, warnings, err := store.List(workspace)
+		if err != nil || len(warnings) != 0 || len(items) != 0 {
+			t.Errorf("partially written session is visible: %v, %v, %v", items, warnings, err)
+		}
+		return failure
+	})
+	if journal != nil || !errors.Is(err, failure) {
+		t.Fatalf("publish returned journal %v and error %v", journal, err)
+	}
+	entries, err := os.ReadDir(store.workspaceDir(workspace))
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("failed publish left files: %v, %v", entries, err)
+	}
+}
 
 func TestPiImportRejectsUnresolvedCompactionBoundary(t *testing.T) {
 	const history = `{"type":"session","version":3,"id":"fixture"}

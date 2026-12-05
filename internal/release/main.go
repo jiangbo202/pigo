@@ -249,7 +249,7 @@ func sourceID() (string, error) {
 
 func commonFiles() ([]archiveFile, bool, error) {
 	var files []archiveFile
-	paths := []string{"README.md", "docs/README.md", "docs/README.en.md", "docs/CHANGELOG.md", "docs/SECURITY.md", "docs/THIRD_PARTY_NOTICES.md",
+	paths := []string{"README.md", "docs/assets/pigo-mark.svg", "docs/README.md", "docs/README.en.md", "docs/CHANGELOG.md", "docs/SECURITY.md", "docs/THIRD_PARTY_NOTICES.md",
 		"docs/install.md", "docs/install.en.md", "docs/usage.md", "docs/architecture.md", "docs/development.md", "docs/testing.md",
 		"docs/extensions.md", "docs/extensions/quickstart.md", "docs/extensions/protocol-v1.md", "docs/extensions/publishing.md",
 		"examples/rpc_client.py",

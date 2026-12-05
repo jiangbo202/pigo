@@ -238,21 +238,32 @@ func makeImage(name string, raw []byte) (model.Block, error) {
 	return model.Block{Attachment: name, Image: img}, nil
 }
 
-func workspacePaths(cwd string) []string {
-	var paths []string
+const maxWorkspacePaths = 25000
+
+func skipWorkspaceEntry(entry fs.DirEntry) bool {
+	return strings.ContainsAny(entry.Name(), "\r\n\t") ||
+		(entry.IsDir() && slices.Contains([]string{".git", ".pigo", "node_modules", ".venv"}, entry.Name())) ||
+		(!entry.IsDir() && !entry.Type().IsRegular())
+}
+
+func workspacePaths(ctx context.Context, cwd string) []string {
+	paths := []string{}
 	visited := 0
 	_ = filepath.WalkDir(cwd, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return nil
 		}
 		visited++
-		if visited > 25000 {
+		if visited > maxWorkspacePaths || ctx.Err() != nil {
 			return fs.SkipAll
 		}
-		if entry.IsDir() && path != cwd && slices.Contains([]string{".git", ".pigo", "node_modules", ".venv"}, entry.Name()) {
-			return fs.SkipDir
+		if path == cwd {
+			return nil
 		}
-		if path == cwd || (!entry.IsDir() && !entry.Type().IsRegular()) {
+		if skipWorkspaceEntry(entry) {
+			if entry.IsDir() {
+				return fs.SkipDir
+			}
 			return nil
 		}
 		rel, err := filepath.Rel(cwd, path)

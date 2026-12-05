@@ -51,7 +51,7 @@ func (m *screen) updateCompletion() {
 	if m.updateFileCompletion() {
 		return
 	}
-	m.filePaths = nil
+	m.clearFileCompletion()
 	m.completion = slashCompletion{}
 	if m.cancel == nil {
 		m.updateSlashCompletion(m.editor.Value())
@@ -102,6 +102,16 @@ func (m *screen) updateSlashCompletion(value string) {
 
 func (m *screen) completeSlashKey(msg tea.KeyMsg) bool {
 	completion := &m.completion
+	if completion.file && len(completion.matches) == 0 && m.fileScan != nil {
+		switch msg.String() {
+		case "enter", "tab":
+			return true
+		case "esc":
+			m.completion = slashCompletion{}
+			m.clearFileCompletion()
+			return true
+		}
+	}
 	if len(completion.matches) == 0 || (m.cancel != nil && !completion.file) {
 		return false
 	}
@@ -136,6 +146,7 @@ func (m *screen) completeSlashKey(msg tea.KeyMsg) bool {
 		m.completion = slashCompletion{}
 	case tea.KeyEsc:
 		m.completion = slashCompletion{}
+		m.clearFileCompletion()
 	default:
 		return false
 	}

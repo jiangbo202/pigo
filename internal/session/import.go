@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -73,51 +72,9 @@ func (s Store) Import(reader io.Reader, workspace string) (*Journal, error) {
 	if _, err := source.Recover(); err != nil {
 		return nil, err
 	}
-	dir := s.workspaceDir(workspace)
-	if !s.Flat {
-		if _, err := isWorkspaceDir(dir); err != nil {
-			return nil, err
-		}
-	}
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return nil, err
-	}
-	stage, err := os.MkdirTemp(dir, ".import-")
-	if err != nil {
-		return nil, err
-	}
-	defer os.RemoveAll(stage)
-	target, err := Create(stage, workspace)
-	if err != nil {
-		return nil, err
-	}
-	published := false
-	defer func() {
-		if !published {
-			target.Close()
-		}
-	}()
-	for _, rec := range source.entries {
-		pos, err := target.validate(rec)
-		if err != nil {
-			return nil, err
-		}
-		if err := target.writeReplay(rec); err != nil {
-			return nil, err
-		}
-		target.apply(rec, pos)
-	}
-	path := filepath.Join(dir, target.Header.ID+".jsonl")
-	if err := os.Link(target.Path(), path); err != nil {
-		return nil, err
-	}
-	if err := syncDir(dir); err != nil {
-		os.Remove(path)
-		return nil, err
-	}
-	target.storagePath = path
-	published = true
-	return target, nil
+	return s.publish(workspace, func(target *Journal) error {
+		return target.replay(source.entries)
+	})
 }
 
 type piContent struct {

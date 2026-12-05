@@ -342,3 +342,47 @@ func TestWorkingStatusDistinguishesSteeringAndFollowUps(t *testing.T) {
 		t.Fatalf("missing queue status: %q", status)
 	}
 }
+
+func TestTranscriptRenderCacheMatchesFullRenderAfterChanges(t *testing.T) {
+	var log transcriptLog
+	log.append(screenOutput{text: "首个问题\n", panel: userPanel})
+	log.append(screenOutput{text: "Some **Markdown**\n\n", markdown: true})
+	log.append(screenOutput{text: "Second question\n", panel: userPanel})
+	log.append(screenOutput{text: "Reasoning about the reply\n", thinking: true})
+	log.append(screenOutput{text: "Streaming ", markdown: true})
+
+	check := func(width int, color, source, hideThinking bool) {
+		t.Helper()
+		got := log.render(width, color, source, hideThinking, true)
+		want := log.render(width, color, source, hideThinking, false)
+		if got != want {
+			t.Fatalf("cached and full rendering differ at width %d", width)
+		}
+	}
+	check(80, false, false, false)
+	if log.prefix.chunks == 0 {
+		t.Fatal("no completed transcript prefix was cached")
+	}
+	log.append(screenOutput{text: "reply\n", markdown: true})
+	check(80, false, false, false)
+	check(40, false, false, false)
+	check(40, true, false, true)
+	check(40, true, true, true)
+	log.append(screenOutput{text: strings.Repeat("Tool output\n", screenScrollback/11), panel: commandPanel})
+	check(40, true, true, true)
+}
+
+func TestRegularViewUpdatesCachedTailWhenOutputArrives(t *testing.T) {
+	m := newScreen(t.Context(), invocation{
+		App:      App{Env: func(string) string { return "1" }},
+		settings: config.Settings{TUIMode: "regular"},
+	}, nil, resources.Theme{})
+	m.Update(screenOutput{text: "first streamed reply", markdown: true})
+	if view := m.View(); !strings.Contains(view, "first streamed reply") {
+		t.Fatalf("initial transcript missing: %q", view)
+	}
+	m.Update(screenOutput{text: " with more text", markdown: true})
+	if view := m.View(); !strings.Contains(view, "first streamed reply with more text") {
+		t.Fatalf("new output did not replace the cached rows: %q", view)
+	}
+}

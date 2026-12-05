@@ -32,17 +32,28 @@ func List(dir string) ([]Item, []string, error) {
 	}
 	var items []Item
 	var warnings []string
+	cache := readIndex(dir)
+	next := make(map[string]indexEntry)
+	changed := false
 	for _, entry := range entries {
 		id, ok := strings.CutSuffix(entry.Name(), ".jsonl")
 		if !ok || !validID.MatchString(id) || !entry.Type().IsRegular() {
 			continue
 		}
-		item, err := readItem(filepath.Join(dir, entry.Name()), id)
+		saved := cache[id]
+		item, updated, err := readItem(filepath.Join(dir, entry.Name()), id, saved)
 		if err != nil {
 			warnings = append(warnings, fmt.Sprintf("session %s: %v", id, err))
 			continue
 		}
 		items = append(items, item)
+		if updated.Header.Size != 0 {
+			next[id] = updated
+			changed = changed || updated != saved
+		}
+	}
+	if changed || len(next) != len(cache) {
+		writeIndex(dir, next)
 	}
 	sortItems(items)
 	return items, warnings, nil
@@ -57,43 +68,70 @@ func sortItems(items []Item) {
 	})
 }
 
-func readItem(path, id string) (Item, error) {
+func privateJournal(info os.FileInfo) bool {
+	return info.Mode().IsRegular() && info.Mode().Perm()&0077 == 0
+}
+
+func readItem(path, id string, cached indexEntry) (Item, indexEntry, error) {
 	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		return Item{}, err
+		return Item{}, indexEntry{}, err
 	}
 	defer file.Close()
 	info, err := file.Stat()
 	if err != nil {
-		return Item{}, err
+		return Item{}, indexEntry{}, err
 	}
-	if !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 {
-		return Item{}, errors.New("session must be a private regular file (chmod 600)")
+	if !privateJournal(info) {
+		return Item{}, indexEntry{}, errors.New("session must be a private regular file (chmod 600)")
 	}
+	key := indexKey(info)
+	if cached.File == key {
+		if item, ok := readIndexedItem(file, id, info.ModTime(), cached); ok {
+			return item, cached, nil
+		}
+	}
+	item, offsets, err := scanItem(file, id, info.ModTime())
+	if current, statErr := file.Stat(); statErr == nil && indexKey(current) == key {
+		offsets.File = key
+	} else {
+		offsets = indexEntry{}
+	}
+	return item, offsets, err
+}
+
+func scanItem(file io.Reader, id string, updated time.Time) (Item, indexEntry, error) {
 	reader := bufio.NewReaderSize(file, 64<<10)
 	line, err := reader.ReadSlice('\n')
 	if err != nil {
-		return Item{}, errors.New("cannot read session header")
+		return Item{}, indexEntry{}, errors.New("cannot read session header")
 	}
 	header, err := parseHeader(line[:len(line)-1], id)
-	item := Item{Header: header, Updated: info.ModTime()}
+	item := Item{Header: header, Updated: updated}
 	if err != nil {
-		return item, err
+		return item, indexEntry{}, err
 	}
-	lines := bufio.NewScanner(io.LimitReader(reader, maxRecoveryJournal-int64(len(line))))
+	offsets := indexEntry{Header: indexSpan{Size: len(line) - 1}}
+	cursor := int64(len(line))
+	var span indexSpan
+	lines := bufio.NewScanner(io.LimitReader(reader, maxRecoveryJournal-cursor))
 	lines.Buffer(make([]byte, 64<<10), maxRecord+1)
 	lines.Split(func(data []byte, atEOF bool) (int, []byte, error) {
 		if atEOF && len(data) != 0 && bytes.IndexByte(data, '\n') < 0 {
 			// Open only replays records that ended with a newline.
 			return len(data), nil, nil
 		}
-		return bufio.ScanLines(data, atEOF)
+		advance, token, err := bufio.ScanLines(data, atEOF)
+		if advance > 0 {
+			span = indexSpan{Offset: cursor, Size: len(token)}
+			cursor += int64(advance)
+		}
+		return advance, token, err
 	})
-	previewRead := false
 	for lines.Scan() {
 		line := lines.Bytes()
 		if !bytes.Contains(line, []byte(`"session_name"`)) &&
-			(previewRead || !bytes.Contains(line, []byte(`"user"`))) &&
+			(offsets.Preview.Size != 0 || !bytes.Contains(line, []byte(`"user"`))) &&
 			!bytes.Contains(line, []byte(`\u`)) {
 			continue
 		}
@@ -101,20 +139,35 @@ func readItem(path, id string) (Item, error) {
 		if json.Unmarshal(line, &record) != nil {
 			continue
 		}
-		switch {
-		case record.Kind == Name && validSessionName(record.Value):
-			item.Name = record.Value
-		case record.Kind == User && !previewRead && record.Message != nil && len(record.Message.Blocks) != 0:
-			runes := []rune(record.Message.Blocks[0].Value)
-			item.Preview = string(runes[:min(160, len(runes))])
-			previewRead = true
+		if record.Kind == Name && validSessionName(record.Value) {
+			item.Name, offsets.Name = record.Value, span
+		}
+		if offsets.Preview.Size == 0 {
+			if preview, ok := itemPreview(record); ok {
+				item.Preview, offsets.Preview = preview, span
+			}
 		}
 	}
 	if err := lines.Err(); err != nil && !errors.Is(err, bufio.ErrTooLong) {
-		return item, err
+		return item, indexEntry{}, err
 	}
-	// Keep recoverable journals visible even if an incomplete tail exceeds the scan limit.
-	return item, nil
+	// An oversized tail may still be recoverable.
+	return item, offsets, nil
+}
+
+func itemPreview(record Record) (string, bool) {
+	if record.Kind != User || record.Message == nil || len(record.Message.Blocks) == 0 {
+		return "", false
+	}
+	value := record.Message.Blocks[0].Value
+	count := 0
+	for i := range value {
+		if count == 160 {
+			return value[:i], true
+		}
+		count++
+	}
+	return value, true
 }
 
 func Delete(dir, id string) error {

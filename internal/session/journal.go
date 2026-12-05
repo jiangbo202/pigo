@@ -204,12 +204,23 @@ func Open(dir, id string) (*Journal, error) {
 }
 
 func load(f *os.File, id string) (*Journal, error) {
-	data, err := io.ReadAll(io.LimitReader(f, maxRecoveryJournal+1))
+	info, err := f.Stat()
 	if err != nil {
 		return nil, err
 	}
+	sizeError := errors.New("session exceeds storage limit; export the original file and start a new session")
+	if info.Size() > maxRecoveryJournal {
+		return nil, sizeError
+	}
+	var buffer bytes.Buffer
+	// Leave room for ReadFrom's final read to detect EOF without growing the buffer.
+	buffer.Grow(int(info.Size()) + bytes.MinRead)
+	if _, err := buffer.ReadFrom(io.LimitReader(f, maxRecoveryJournal+1)); err != nil {
+		return nil, err
+	}
+	data := buffer.Bytes()
 	if len(data) > maxRecoveryJournal {
-		return nil, errors.New("session exceeds storage limit; export the original file and start a new session")
+		return nil, sizeError
 	}
 	last := bytes.LastIndexByte(data, '\n') + 1
 	headerLine, rest, found := bytes.Cut(data[:last], []byte("\n"))
@@ -222,15 +233,16 @@ func load(f *os.File, id string) (*Journal, error) {
 	}
 	j := memory(header)
 	j.file, j.writer, j.size = f, f, last
-	lines := bytes.Split(rest, []byte("\n"))
-	for i, line := range lines[:len(lines)-1] {
+	for number := 2; len(rest) != 0; number++ {
+		var line []byte
+		line, rest, _ = bytes.Cut(rest, []byte("\n"))
 		var rec Record
 		if len(line) == 0 || len(line) > maxRecord || json.Unmarshal(line, &rec) != nil {
-			return nil, fmt.Errorf("invalid session record at line %d; original file preserved", i+2)
+			return nil, fmt.Errorf("invalid session record at line %d; original file preserved", number)
 		}
 		pos, err := j.validate(rec)
 		if err != nil {
-			return nil, fmt.Errorf("invalid session record at line %d: %w; original file preserved", i+2, err)
+			return nil, fmt.Errorf("invalid session record at line %d: %w; original file preserved", number, err)
 		}
 		j.apply(rec, pos)
 	}
@@ -342,12 +354,22 @@ func (j *Journal) write(value any) error {
 	return j.writeReserved(value, 0, maxJournal)
 }
 
-func (j *Journal) writeReplay(rec Record) error {
-	limit := maxJournal
-	if rec.Kind == End || (rec.Kind == ToolResult && rec.Outcome != nil && rec.Outcome.Status == model.ToolInterrupted) {
-		limit = maxRecoveryJournal
+func (j *Journal) replay(records []Record) error {
+	for _, rec := range records {
+		pos, err := j.validate(rec)
+		if err != nil {
+			return err
+		}
+		limit := maxJournal
+		if rec.Kind == End || (rec.Kind == ToolResult && rec.Outcome != nil && rec.Outcome.Status == model.ToolInterrupted) {
+			limit = maxRecoveryJournal
+		}
+		if err := j.writeReserved(rec, 0, limit); err != nil {
+			return err
+		}
+		j.apply(rec, pos)
 	}
-	return j.writeReserved(rec, 0, limit)
+	return nil
 }
 
 func (j *Journal) writeReserved(value any, reserve, limit int) error {

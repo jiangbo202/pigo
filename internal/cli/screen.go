@@ -40,6 +40,7 @@ type screen struct {
 	height       int
 	rows         int
 	log          transcriptLog
+	regularTail  []string
 	sourceMode   bool
 	hideThinking bool
 	copyStatus   string
@@ -48,6 +49,9 @@ type screen struct {
 	draft        string
 	completion   slashCompletion
 	filePaths    []string
+	fileScan     *workspaceFileScan
+	fileDir      string
+	fileEntries  []string
 	pending      *messageQueue
 	followUps    []session.Draft
 
@@ -254,6 +258,10 @@ func (m *screen) refresh(follow bool) {
 	m.log.imageMode = mode
 	m.log.previewWidth = m.run.settings.ImageWidth
 	m.log.previewOff = m.run.settings.ImagePreview == "off"
+	if m.regular {
+		m.regularTail = nil
+		return
+	}
 	m.pager.MouseWheelDelta = max(1, m.run.settings.WheelLines)
 
 	m.pager.SetContent(m.log.render(m.pager.Width, m.color, m.sourceMode, m.hideThinking, true))
@@ -319,7 +327,26 @@ func (m *screen) savedHistory(active *session.Journal) screenHistory {
 }
 
 func (m *screen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	next, cmd := m.update(msg)
+	if m.completion.file {
+		if scan := m.scanWorkspaceFiles(); scan != nil {
+			return next, tea.Batch(cmd, scan)
+		}
+	}
+	return next, cmd
+}
+
+func (m *screen) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
+	case workspaceFileResult:
+		if msg.scan == m.fileScan {
+			m.fileScan = nil
+			m.filePaths = msg.paths
+			if m.completion.file {
+				m.updateCompletion()
+			}
+		}
+		return m, nil
 	case externalEditorResult:
 		if msg.err != nil {
 			m.copyStatus = msg.err.Error()
@@ -613,7 +640,7 @@ func (m *screen) resetEditor() {
 	m.images = nil
 	m.copyStatus = ""
 	m.completion = slashCompletion{}
-	m.filePaths = nil
+	m.clearFileCompletion()
 	m.recall = len(m.history)
 	m.draft = ""
 }
@@ -893,6 +920,8 @@ func (m *screen) editorStatus(width int) string {
 		status = m.style("Allow "+terminalText(m.review.name)+"?  y allow  ·  n / Enter deny", "yellow")
 	case m.canceling:
 		status = m.style("Canceling…", "yellow")
+	case m.completion.file && len(m.completion.matches) == 0 && m.fileScan != nil:
+		status = m.style("Searching workspace files… · Esc close", m.theme.Prompt)
 	case len(m.completion.matches) > 0 && (m.cancel == nil || m.completion.file):
 		if m.completion.file && m.height > 2 {
 			status = m.style("↑/↓", m.theme.Prompt) + " select  " + m.style("Enter/Tab", m.theme.Prompt) + " open folder or insert file  " + m.style("Esc", m.theme.Prompt) + " close"

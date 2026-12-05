@@ -15,9 +15,9 @@ flowchart TD
     CLI -->|读取设置与指令| Config["config · 配置、凭据与工作区信任"]
     CLI -->|发现资源| Resources["resources · 包、Skill、模板与主题"]
     CLI -->|注册已授权的扩展工具| Extensions["extensions · 子进程扩展宿主"]
-    CLI <-->|启动任务、接收运行事件| Agent["agent · 模型与工具循环"]
+    CLI <-->|启动任务、接收运行事件| Session["session · 会话与上下文"]
 
-    Agent <-->|经回调组装上下文、记录事件| Session["session · 会话与上下文"]
+    Session <-->|启动任务、准备每轮上下文、记录事件| Agent["agent · 模型与工具循环"]
     Session -->|读写| Journal[("本地 JSONL 会话")]
     Agent <-->|请求、文本与工具调用| Model["model · 模型目录与协议适配"]
     Model <-->|流式 API| Provider["云端模型或本地端点"]
@@ -32,12 +32,18 @@ flowchart TD
 | --- | --- |
 | [`cli`](https://github.com/jiangbo202/pigo/tree/main/internal/cli) | Cobra 处理命令与参数，Bubble Tea 处理终端交互。装配任务，将运行事件转成终端输出、JSON 或 RPC 通知。 |
 | [`agent`](https://github.com/jiangbo202/pigo/tree/main/internal/agent) | 串联模型请求、工具审批与执行，处理取消、Steering 和任务预算。 |
-| [`model`](https://github.com/jiangbo202/pigo/tree/main/internal/model) | 记录供应商和模型能力，适配请求格式、流式回复、工具调用与用量。 |
-| [`session`](https://github.com/jiangbo202/pigo/tree/main/internal/session) | 保存会话、恢复分支、组装上下文和压缩较早的历史。 |
+| [`model`](https://github.com/jiangbo202/pigo/tree/main/internal/model) | 记录供应商和模型能力，适配请求格式、流式回复、工具调用与用量。CLI 和 SDK 共用自定义供应商的协议客户端构造逻辑。 |
+| [`session`](https://github.com/jiangbo202/pigo/tree/main/internal/session) | 连接 Agent 与会话日志，组装每轮上下文、保存提示快照、记录运行事件和恢复分支。会话列表使用可重建的偏移索引。 |
 | [`tools`](https://github.com/jiangbo202/pigo/tree/main/internal/tools) | 注册 `read`、`edit`、`write`、`bash` 等工具，检查参数、路径和权限，返回执行结果。 |
 | [`config`](https://github.com/jiangbo202/pigo/tree/main/internal/config) | 合并用户设置、可信项目设置、环境变量和命令行覆盖，读取凭据和 `AGENTS.md` 等指令。 |
 | [`resources`](https://github.com/jiangbo202/pigo/tree/main/internal/resources) | 发现 Skill、模板和主题，校验、安装和启用本地或远程扩展包。 |
 | [`extensions`](https://github.com/jiangbo202/pigo/tree/main/internal/extensions) | 校验扩展清单，握手后把扩展工具注册到工具表，并通过子进程处理工具调用。 |
+
+## 入口与兼容性
+
+- CLI 装配模型、工作区和工具。会话层为 Agent 接入上下文准备、溢出恢复和事件落盘。各入口保留自己的交互策略。终端负责草稿和快捷键，RPC 负责按会话排队和发布通知，SDK 宿主可传入工具、命令、审批和观察回调。 [运行入口](../internal/cli/cli.go) · [会话服务](../internal/session/service.go) · [SDK](../sdk/sdk.go)
+- 兼容端点的 `maxTokensField` 和 `omitStreamUsage` 在 CLI 和 SDK 中由同一构造函数解释。SDK 可继续注入 `Provider`、`Client` 和目录发现回调。 [客户端构造](../internal/model/provider/configured.go)
+- JSONL 保存会话内容和分支位置，偏移索引用于加速列表。RPC 的运行文本与近期事件保存在进程内，供客户端断线重连。进程重启后的恢复使用 JSONL。 [会话索引](message-system/session-tree.md#会话列表与索引) · [RPC 重连](message-system/events.md#rpc-断线重连)
 
 ## 改代码并跑测试的时序
 
@@ -54,11 +60,13 @@ sequenceDiagram
 
     User->>CLI: 修复失败的测试并重新运行
     CLI->>Session: 打开会话并记录用户消息
-    CLI->>Agent: 启动任务
+    CLI->>Session: 装配会话回调并启动任务
+    Session->>Agent: 运行模型与工具循环
     loop 每一轮模型请求
         Agent->>Session: 通过回调取得当前分支上下文
         Note over Session,Model: 接近预算时，会话可调用模型压缩旧历史
         Session-->>Agent: 返回上下文
+        Agent->>Session: 按需记录提示与工具定义快照
         Agent->>Model: 发送上下文与可用工具定义
         Model-->>Agent: 流式文本，可能附带工具调用
         Agent-->>CLI: 返回文本事件

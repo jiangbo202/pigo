@@ -125,6 +125,7 @@ func (r invocation) rpc(parent context.Context, active *session.Journal) int {
 	var approval *rpcApproval
 	var ticket json.RawMessage
 	var history []jsonEvent
+	var runText rpcRunText
 	var currentRun, sessionID string
 	var terminal *jsonEvent
 	var seq int
@@ -145,6 +146,7 @@ func (r invocation) rpc(parent context.Context, active *session.Journal) int {
 	}()
 	resetRun := func() {
 		history, seq, currentRun, terminal = nil, 0, "", nil
+		runText = rpcRunText{}
 	}
 	selectQueue := func(previous, id string) {
 		if previous != "" && len(pending.snapshot()) == 0 {
@@ -216,6 +218,7 @@ func (r invocation) rpc(parent context.Context, active *session.Journal) int {
 			case update.event != nil:
 				event := *update.event
 				currentRun, sessionID, seq = event.RunID, event.SessionID, event.Seq
+				runText.observe(event)
 				if len(history) == 64 {
 					copy(history, history[1:])
 					history = history[:63]
@@ -319,6 +322,16 @@ func (r invocation) rpc(parent context.Context, active *session.Journal) int {
 				methodError(req.ID, "not_initialized", "send initialize first")
 				continue
 			}
+			if busy != nil {
+				switch req.Method {
+				case "prompt", "session/resume":
+					methodError(req.ID, "busy", "a prompt is already running")
+					continue
+				case "model/set", "session/tree", "session/context_edit", "session/branch", "session/fork", "session/label":
+					methodError(req.ID, "busy", "wait for the current task")
+					continue
+				}
+			}
 			switch req.Method {
 			case "initialize":
 				var params struct {
@@ -334,12 +347,8 @@ func (r invocation) rpc(parent context.Context, active *session.Journal) int {
 				}
 				initialized = true
 				success(req.ID, map[string]any{"protocol_version": rpcVersion, "version": Version, "commit": Commit,
-					"capabilities": []string{"prompt", "steer", "follow_up", "queue/add", "queue/mode", "queue/list", "queue/update", "queue/delete", "model/list", "model/set", "session/tree", "session/branch", "session/fork", "session/label", "session/context_edit", "cancel", "session/list", "session/resume", "session/snapshot", "session/idle", "tool/approve", "tool/deny", "shutdown"}})
+					"capabilities": []string{"prompt", "steer", "follow_up", "queue/add", "queue/mode", "queue/list", "queue/update", "queue/delete", "model/list", "model/set", "session/tree", "session/branch", "session/fork", "session/label", "session/context_edit", "cancel", "session/list", "session/resume", "session/snapshot", "session/snapshot/run_text", "session/idle", "tool/approve", "tool/deny", "shutdown"}})
 			case "prompt":
-				if busy != nil {
-					methodError(req.ID, "busy", "a prompt is already running")
-					continue
-				}
 				var params struct {
 					Text           string `json:"text"`
 					UseDraftImages bool   `json:"use_draft_images"`
@@ -436,10 +445,6 @@ func (r invocation) rpc(parent context.Context, active *session.Journal) int {
 				}
 				success(req.ID, rows)
 			case "model/set":
-				if busy != nil {
-					methodError(req.ID, "busy", "wait for the current task")
-					continue
-				}
 				var params struct {
 					Model    string         `json:"model"`
 					Thinking model.Thinking `json:"thinking"`
@@ -473,10 +478,6 @@ func (r invocation) rpc(parent context.Context, active *session.Journal) int {
 				r.fastOverride = params.Fast
 				success(req.ID, map[string]any{"model": params.Model, "thinking": thinking, "fast": fast})
 			case "session/tree":
-				if busy != nil {
-					methodError(req.ID, "busy", "wait for the current task")
-					continue
-				}
 				var params struct {
 					Filter string `json:"filter"`
 				}
@@ -496,10 +497,6 @@ func (r invocation) rpc(parent context.Context, active *session.Journal) int {
 				}
 				success(req.ID, tree)
 			case "session/context_edit":
-				if busy != nil {
-					methodError(req.ID, "busy", "wait for the current task")
-					continue
-				}
 				var params struct {
 					ID   string          `json:"id"`
 					Text json.RawMessage `json:"text"`
@@ -519,10 +516,6 @@ func (r invocation) rpc(parent context.Context, active *session.Journal) int {
 				}
 				success(req.ID, map[string]string{"session_id": active.Header.ID, "head": active.Head()})
 			case "session/branch", "session/fork", "session/label":
-				if busy != nil {
-					methodError(req.ID, "busy", "wait for the current task")
-					continue
-				}
 				var params struct {
 					ID      string `json:"id"`
 					Label   string `json:"label"`
@@ -558,16 +551,13 @@ func (r invocation) rpc(parent context.Context, active *session.Journal) int {
 				var err error
 				var draft session.Draft
 				oldHead, oldSession := active.Head(), active.Header.ID
-				if req.Method == "session/fork" {
-					_, draft, _ = forkDraft(active, strings.TrimSpace(params.ID))
-				}
 				switch req.Method {
 				case "session/label":
 					err = active.LabelEntry(params.ID, params.Label)
 				case "session/branch":
 					draft, err = r.navigateTree(ctx, &active, params.ID, false)
 				case "session/fork":
-					err = r.changeSessionContext(ctx, &active, "/fork", params.ID)
+					draft, err = r.copySession(&active, "fork", strings.TrimSpace(params.ID))
 				}
 				if err != nil {
 					methodError(req.ID, "session_error", err.Error())
@@ -617,7 +607,7 @@ func (r invocation) rpc(parent context.Context, active *session.Journal) int {
 				approval = nil
 				success(req.ID, map[string]bool{"accepted": true})
 			case "session/list":
-				items, err := r.list(r.store, "")
+				items, err := r.list(r.store, r.workspace.CWD)
 				if err != nil {
 					methodError(req.ID, "session_error", err.Error())
 					continue
@@ -635,10 +625,6 @@ func (r invocation) rpc(parent context.Context, active *session.Journal) int {
 				}
 				success(req.ID, rows)
 			case "session/resume":
-				if busy != nil {
-					methodError(req.ID, "busy", "a prompt is already running")
-					continue
-				}
 				var params struct {
 					ID string `json:"session_id"`
 				}
@@ -655,24 +641,31 @@ func (r invocation) rpc(parent context.Context, active *session.Journal) int {
 					var oldSession string
 					if active != nil {
 						oldSession = active.Header.ID
-						active.Close()
 					}
-					active = j
+					r.switchSession(&active, j)
 					selectQueue(oldSession, j.Header.ID)
 					draftImages = nil
-					r.modelOverride = ""
-					r.thinkingOverride = ""
-					r.fastOverride = nil
 				}
 				sessionID = params.ID
 				resetRun()
 				success(req.ID, map[string]string{"session_id": sessionID})
 			case "session/snapshot":
+				var params struct {
+					IncludeRunText bool `json:"include_run_text"`
+				}
+				// Older clients can continue sending the original parameter shape.
+				includeRunText := rpcParams(req.Params, &params) && params.IncludeRunText
 				if sessionID == "" && active != nil {
 					sessionID = active.Header.ID
 				}
 				state := map[string]any{"session_id": sessionID, "run_id": currentRun, "seq": seq, "busy": busy != nil,
 					"events": slices.Clone(history), "approval": approval}
+				if includeRunText {
+					state["run_text"] = runText.snapshot()
+					if len(history) != 0 {
+						state["first_event_seq"] = history[0].Seq
+					}
+				}
 				if busy == nil && active != nil {
 					secrets := r.secrets("", "")
 					state["messages"] = rpcHistory(active.Messages(), secrets)

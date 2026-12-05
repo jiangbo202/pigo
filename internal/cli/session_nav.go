@@ -108,9 +108,6 @@ func (r *invocation) sessionCommand(ctx context.Context, active **session.Journa
 	}
 }
 
-func (r *invocation) changeSession(active **session.Journal, command, arg string) error {
-	return r.changeSessionContext(context.Background(), active, command, arg)
-}
 func (r *invocation) changeSessionContext(ctx context.Context, active **session.Journal, command, arg string) error {
 	arg = strings.TrimSpace(arg)
 	journal := *active
@@ -158,27 +155,32 @@ func (r *invocation) changeSessionContext(ctx context.Context, active **session.
 		return nil
 	}
 
+	draft, err := r.copySession(active, cmd, arg)
+	if err == nil && !draft.Empty() && r.restoreDraft != nil {
+		r.restoreDraft(draft, false)
+	}
+	return err
+}
+
+func (r *invocation) copySession(active **session.Journal, cmd, arg string) (session.Draft, error) {
 	var through string
 	var draft session.Draft
 	if cmd == "fork" {
 		var err error
-		through, draft, err = forkDraft(journal, arg)
+		through, draft, err = forkDraft(*active, arg)
 		if err != nil {
-			return err
+			return session.Draft{}, err
 		}
 	} else if arg != "" {
-		return errors.New("usage: /clone")
+		return session.Draft{}, errors.New("usage: /clone")
 	}
-	next, err := r.store.Copy(journal, r.workspace.CWD, through, r.sf.ephemeral)
+	next, err := r.store.Copy(*active, r.workspace.CWD, through, r.sf.ephemeral)
 	if err != nil {
-		return err
+		return session.Draft{}, err
 	}
 	r.switchSession(active, next)
 	fmt.Fprintln(r.Diagnostics, "pigo:", cmd+" created session", next.Header.ID)
-	if !draft.Empty() && r.restoreDraft != nil {
-		r.restoreDraft(draft, false)
-	}
-	return nil
+	return draft, nil
 }
 
 func forkDraft(j *session.Journal, id string) (string, session.Draft, error) {

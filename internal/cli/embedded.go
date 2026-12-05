@@ -113,20 +113,19 @@ func (e *Embedded) Run(ctx context.Context, prompt string, compact bool) (output
 			}
 		}
 	}()
-	var output, diag bytes.Buffer
+	var output bytes.Buffer
 	r := e.r
 	r.Output = &output
-	r.Diagnostics = io.MultiWriter(e.r.Diagnostics, &diag)
 	r.settings.Stream = false
 	if e.observe != nil {
 		r.observer = func(_ context.Context, event agent.Event) error { e.observe(cloneEvent(event)); return nil }
 	}
-	code := r.runPrompt(ctx, &e.journal, prompt, compact, e.approve)
-	if code != exitOK {
+	if err := r.executePrompt(ctx, &e.journal, prompt, compact, e.approve, nil); err != nil {
+		r.fail(err.Code, errors.New(err.Message))
 		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}
-		return "", fmt.Errorf("Pigo exited with status %d: %s", code, strings.TrimSpace(diag.String()))
+		return "", err
 	}
 	return output.String(), nil
 }
