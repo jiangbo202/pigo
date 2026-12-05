@@ -2,6 +2,10 @@
 
 Pigo 贡献者拥有版权的代码、文档、示例和测试材料适用 [MIT 许可](../LICENSE)。第三方内容保留其原有版权与许可声明。
 
+## Go Gopher
+
+README 页首的 `docs/assets/pigo-gopher.png` 改编自 Renée French 设计的 Go Gopher，加入了 Pigo 的终端面板和提示符。该插图按 CC BY 4.0 提供。 [Go Gopher 原作说明](https://go.dev/blog/gopher) · [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
+
 ## Pi
 
 - 项目 [Pi](https://github.com/earendil-works/pi)

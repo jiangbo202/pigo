@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/assets/pigo-mark.svg" alt="Pigo 终端标识" width="112" height="112">
+  <img src="docs/assets/pigo-gopher.png" alt="Go Gopher 抱着 Pigo 终端提示符" width="112" height="112">
 </p>
 
 <h1 align="center">Pigo</h1>
@@ -54,3 +54,5 @@
 [文档索引](docs/README.md) · [架构与任务时序](docs/architecture.md) · [开发与贡献](docs/development.md) · [变更记录](docs/CHANGELOG.md)
 
 Pigo 采用 MIT 许可，交互和架构参考了 Pi。 [LICENSE](LICENSE) · [第三方许可与来源](docs/THIRD_PARTY_NOTICES.md) · [安全问题报告](docs/SECURITY.md)
+
+页首标识将 Renée French 设计的 Go Gopher 与 Pigo 终端提示符结合，插图按 CC BY 4.0 提供。 [Go Gopher 原作说明](https://go.dev/blog/gopher) · [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
