@@ -158,8 +158,9 @@ def check_rpc(binary, work, agent, env):
             process.stdin.write((json.dumps({"id": request_id, "method": method, "params": params}) + "\n").encode())
             process.stdin.flush()
 
-        def receive():
-            deadline = time.monotonic() + 12
+        def receive(deadline=None):
+            if deadline is None:
+                deadline = time.monotonic() + 12
             while b"\n" not in buffer:
                 check(selector.select(max(0, deadline-time.monotonic())), "RPC response timed out")
                 chunk = os.read(process.stdout.fileno(), 65536)
@@ -187,7 +188,14 @@ def check_rpc(binary, work, agent, env):
                     break
             check(approved and (work / "note.txt").read_text() == "beta fixture after\n", "RPC edit did not apply")
             request(4, "shutdown")
-            check(receive()["id"] == 4 and process.wait(timeout=5) == 0, "RPC shutdown failed")
+            deadline = time.monotonic() + 12
+            while True:
+                frame = receive(deadline)
+                # session/idle can arrive after run_finished and before the reply.
+                if frame.get("id") == 4:
+                    check(frame.get("result", {}).get("shutting_down") is True, "RPC shutdown was not acknowledged")
+                    break
+            check(process.wait(timeout=5) == 0, "RPC shutdown failed")
         finally:
             selector.close()
             if process.poll() is None:

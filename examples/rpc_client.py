@@ -51,7 +51,11 @@ def main():
                     status = event["status"]
                     break
         send(next_id, "shutdown")
-        if receive().get("id") != next_id:
+        # Notifications such as session/idle can precede the shutdown reply.
+        while (frame := receive()).get("id") != next_id:
+            if "error" in frame:
+                raise RuntimeError(frame["error"])
+        if frame.get("result", {}).get("shutting_down") is not True:
             raise RuntimeError("shutdown was not acknowledged")
         return 0 if status == "succeeded" else 1
 
