@@ -22,6 +22,8 @@ The Pigo CLI allows model-requested Bash commands by default. In interactive mod
 
 ## Extensions
 
+Pigo's extension packages are released separately. **Web Access** adds web search, and **Project Checks** provides a project-checking skill and report template. [pigo-extensions repository](https://github.com/jiangbo202/pigo-extensions)
+
 Use `pigo package install` to install a local package directory or a GitHub Release. Installation activates the package by default. Tool authors can use Go, Python, or another language and communicate over **stdio JSONL v1**. [Install and develop extensions (Chinese)](extensions.md)
 
 ## Documentation

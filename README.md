@@ -48,6 +48,8 @@
 
 ## 扩展
 
+Pigo 的扩展包独立发布。**Web Access** 提供网页搜索，**Project Checks** 提供项目检查 Skill 和报告模板。 [pigo-extensions 扩展仓库](https://github.com/jiangbo202/pigo-extensions)
+
 用 `pigo package install` 安装本地或 GitHub Release 扩展包，安装后默认启用。扩展包可以提供工具、Skill、提示模板和主题。Go、Python 等语言编写的工具可以通过 **stdio JSONL v1** 接入。 [安装与开发扩展](docs/extensions.md)
 
 ## 文档与贡献
