@@ -2,7 +2,7 @@
 
 [简体中文](../README.md) · English
 
-Pigo is a terminal coding assistant written in Go. It reads and edits project files, runs tests, and resumes work after you exit.
+Pigo is an AI agent toolkit written in Go, with a unified LLM interface, an agent loop, a terminal UI, and a coding agent CLI. It reads and edits project files, runs tests, and resumes work after you exit.
 
 ## Quick start
 

@@ -5,8 +5,8 @@
 <h1 align="center">Pigo</h1>
 
 <p align="center">
-  <strong>用 Go 编写的终端编程助手</strong><br>
-  在项目目录读代码、改文件、跑测试，退出后可以继续上次的工作。
+  <strong>用 Go 编写的 AI Agent 工具集</strong><br>
+  提供统一的 LLM 接口、Agent 循环、终端界面和编程助手 CLI。
 </p>
 
 <p align="center">
