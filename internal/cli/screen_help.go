@@ -13,7 +13,7 @@ func (r invocation) screenHelp(active *session.Journal) string {
 	commands := []string{
 		"Commands",
 		"/new\tStart a fresh conversation",
-		"/resume [id]\tFind and restore a saved session",
+		"/resume [id]\tSearch saved sessions and jump to matching messages",
 		"/session\tShow the current session ID",
 		"/tree\tBrowse messages, switch branches or summarize",
 		"/context-edit ID TEXT|--omit\tUpdate a message in model context",

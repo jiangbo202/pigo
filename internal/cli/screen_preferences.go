@@ -32,6 +32,7 @@ type preferencePicker struct {
 	provider string
 	input    textinput.Model
 	scoped   []string
+	resume   *resumeSearch
 }
 
 func (m *screen) openPreference(line string) (tea.Cmd, bool) {
@@ -291,6 +292,9 @@ func (p *preferencePicker) matches() []string {
 		return p.items
 	}
 	var items []string
+	if p.resume != nil {
+		items = append(items, p.resume.labels...)
+	}
 	for _, value := range p.items {
 		if strings.Contains(strings.ToLower(value), query) {
 			items = append(items, value)
@@ -311,6 +315,9 @@ func (m *screen) preferenceKey(msg tea.KeyMsg) tea.Cmd {
 	}
 	switch msg.String() {
 	case "esc", "ctrl+c":
+		if p.resume != nil && p.resume.cancel != nil {
+			p.resume.cancel()
+		}
 		p.input.Reset()
 		m.preferences = p.back
 		if p.back != nil {
@@ -389,7 +396,9 @@ func (m *screen) preferenceKey(msg tea.KeyMsg) tea.Cmd {
 				return m.start(func(r *invocation, active **session.Journal) (task, bool) {
 					return func(ctx context.Context, _ approval) { r.sessionCommand(ctx, active, "/tree", id) }, false
 				}, false)
-			case "/resume", "/fork":
+			case "/resume":
+				return m.resumeSelection(p, selected)
+			case "/fork":
 				arg := p.values[selected]
 				m.preferences = nil
 				return m.start(func(r *invocation, active **session.Journal) (task, bool) {
@@ -431,6 +440,9 @@ func (m *screen) preferenceKey(msg tea.KeyMsg) tea.Cmd {
 	p.input, cmd = p.input.Update(msg)
 	if p.provider == "" && p.input.Value() != before {
 		p.selected = 0
+		if p.resume != nil {
+			return tea.Batch(cmd, m.searchResume(p))
+		}
 	}
 	return cmd
 }
@@ -463,6 +475,10 @@ func (m *screen) preferenceView(top string, width int) string {
 		help = "Enter edit · Delete remove · Esc close"
 	case "/resume":
 		title = "Resume a saved session"
+		if status := p.resume.status; status != "" {
+			title += " · " + status
+		}
+		help = "↑/↓ choose · Enter resume or jump to match · Esc cancel"
 	case "/tree":
 		title = "Conversation tree · " + m.treeFilter
 		help = "Enter actions · Ctrl+F filter · Esc close"

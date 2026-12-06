@@ -388,3 +388,27 @@ func (item Item) VerifyCode() error {
 	}
 	return nil
 }
+
+// VerifyActivation checks whether an approved package is still enabled after
+// the host built its catalog, without reloading other resources.
+func (item Item) VerifyActivation() error {
+	if item.approval == nil {
+		return ErrPackageInactive
+	}
+	approved := item.approval
+	root, err := os.OpenRoot(filepath.Dir(filepath.Dir(approved.root)))
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	version, digest, err := activeVersion(root, approved.packageInfo.ID)
+	if err != nil {
+		return err
+	}
+	if version != approved.packageInfo.Version || digest != approved.activationDigest {
+		return ErrPackageInactive
+	}
+	return nil
+}
+
+var ErrPackageInactive = errors.New("extension package is no longer enabled at its approved version")

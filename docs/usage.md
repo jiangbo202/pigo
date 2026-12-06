@@ -20,6 +20,8 @@ Pigo CLI 默认直接执行模型请求的 Bash 命令。用 `pigo --allow-bash=
 
 已有会话按工作目录保存在 `~/.pigo/agent/sessions/`。备份会话时保留 JSONL 文件即可，列表索引可从会话文件重建。要临时运行，可加 `--no-session`。 [会话索引](message-system/session-tree.md#会话列表与索引)
 
+在 `/resume` 中输入会话名、关键词、路径或报错片段，可以搜索当前工作目录的已保存会话。正文搜索沿各会话的活动分支查找，包含已经压缩的原始消息和工具输出。用方向键选择命中，按 Enter 恢复会话并定位到该消息。之后发送新消息仍会从原来的会话末尾继续。
+
 在 `/tree` 里选中旧用户消息，会回到该消息之前，并把原文放回输入框。编辑后发送即可在同一会话创建新分支。选中助手消息时，从该回复之后继续。选用 `Switch with summary` 可以把离开分支的摘要带到目标位置。会话树切换对话历史，磁盘上的工作区文件保留当前状态。
 
 从 `/tree` 查到消息 ID 后，可用 `/context-edit ID TEXT` 替换当前分支发给模型的内容，或用 `/context-edit ID --omit` 隐藏该消息。原始消息保留在会话记录里。RPC 对应 `session/context_edit`，参数为 `id` 和 `text`，`text: null` 表示隐藏。`/import PATH` 导入 Pi v3 会话时会保留上下文编辑和压缩保留边界。
@@ -35,6 +37,10 @@ Pigo CLI 默认直接执行模型请求的 Bash 命令。用 `pigo --allow-bash=
 系统提示和工具定义发生变更时，Pigo 会在当前分支保存快照。JSONL 导出的 `prompt_snapshot` 记录和 RPC 的 `session/snapshot` 可用于查看历史配置。恢复分支后，新请求使用当前系统提示和工具权限。
 
 工具返回的图片与原工具调用一起保存，可在终端历史和 HTML 导出中查看。支持图片输入的模型可以读取这些图片。JSON 和 RPC 的 `tool_finished` 事件随工具结果发送图片和结构化详情。
+
+### 可选的项目记忆
+
+启用 Pigo Memory 后，可以请 Pigo 用 `pigo-memory__remember` 保存带来源的项目笔记，再用 `pigo-memory__recall` 在同一工作目录查回。持久会话满足触发条件后，会用当前模型在后台生成复盘草稿。请 Pigo 用 `pigo-memory__reviews` 查看草稿和来源消息 ID。要查原会话，仍可使用 `/resume`。 [Pigo Memory 安装和停用](extensions.md#pigo-memory-可选扩展)
 
 ### 可选的后台扩展任务
 

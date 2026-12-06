@@ -57,6 +57,8 @@
 
 **Subagents** 是独立安装的可选扩展，提供只读子代理和后台工作流。Pigo 的对话、内置工具、会话和其他扩展可以独立使用。 [Subagents 用法](docs/extensions.md#subagents-可选扩展)
 
+**Pigo Memory** 是可选扩展，提供跨会话的项目笔记、主题页和自动复盘。 [Pigo Memory 用法](docs/extensions.md#pigo-memory-可选扩展)
+
 ## 文档与贡献
 
 [文档索引](docs/README.md) · [架构与任务时序](docs/architecture.md) · [开发与贡献](docs/development.md) · [变更记录](docs/CHANGELOG.md)

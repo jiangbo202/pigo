@@ -66,6 +66,7 @@ func (r invocation) rpc(parent context.Context, active *session.Journal) int {
 	}
 	ctx, stop := context.WithCancel(parent)
 	defer stop()
+	r.reviewContext = ctx
 	defer func() {
 		if active != nil {
 			active.Close()

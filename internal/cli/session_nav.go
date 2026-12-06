@@ -34,6 +34,7 @@ func shortSessionPrompt(prompt string) string {
 
 func (m *screen) openSessionPicker(command string) tea.Cmd {
 	var labels []string
+	var sessions []session.Item
 	values := map[string]string{}
 	current := ""
 	if command == "/resume" {
@@ -46,6 +47,7 @@ func (m *screen) openSessionPicker(command string) tea.Cmd {
 			m.preferenceNotice(err.Error())
 			return nil
 		}
+		sessions = items
 		for _, item := range items {
 			preview := shortSessionPrompt(item.Preview)
 			if item.Name != "" {
@@ -99,6 +101,11 @@ func (m *screen) openSessionPicker(command string) tea.Cmd {
 	}
 	cmd := m.openPicker(command, labels, current)
 	m.preferences.values = values
+	if command == "/resume" {
+		m.preferences.resume = &resumeSearch{sessions: sessions}
+		m.preferences.input.Prompt = "Search › "
+		m.preferences.input.Placeholder = "Names and message text"
+	}
 	return cmd
 }
 

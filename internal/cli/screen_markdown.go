@@ -50,6 +50,7 @@ type transcriptLog struct {
 	imageMode    imagePreviewMode
 	previewWidth int
 	previewOff   bool
+	matchLine    int
 }
 
 func (l *transcriptLog) append(chunk screenOutput) {
@@ -65,7 +66,7 @@ func (l *transcriptLog) append(chunk screenOutput) {
 	}
 	if n := len(l.chunks); n > 0 && l.chunks[n-1].markdown == chunk.markdown && l.chunks[n-1].thinking == chunk.thinking &&
 		l.chunks[n-1].panel == chunk.panel && l.chunks[n-1].private == chunk.private &&
-		!chunk.help && !l.chunks[n-1].help && chunk.image == nil && l.chunks[n-1].image == nil {
+		!chunk.help && !l.chunks[n-1].help && !chunk.historyMatch && !l.chunks[n-1].historyMatch && chunk.image == nil && l.chunks[n-1].image == nil {
 		last := &l.chunks[n-1]
 		last.text += chunk.text
 		last.rendered = ""
@@ -161,6 +162,10 @@ func (l *transcriptLog) render(width int, color, source, hideThinking, includePr
 		part := &l.chunks[i]
 		if part.private && !includePrivate {
 			continue
+		}
+		if part.historyMatch {
+			flushText()
+			l.matchLine = strings.Count(prefix, "\n") + strings.Count(output.String(), "\n")
 		}
 		if part.image != nil {
 			flushText()

@@ -249,7 +249,99 @@ func (r invocation) includeSkill(name, prompt string) (string, error) {
 	return fmt.Sprintf("Use the following selected skill (%s) for this request.\n\n%s\n\n%s", name, body, prompt), nil
 }
 
-func (r invocation) addResources(ctx context.Context, registry *tools.Registry) (string, error) {
+type resourceContext struct {
+	skills  string
+	project string
+	reviews []extensions.Extension
+}
+
+func (r invocation) addResources(ctx context.Context, registry *tools.Registry, projectWorkspace string, allowReview bool) (resourceContext, error) {
+	var result resourceContext
+	if registry == nil && projectWorkspace == "" && !allowReview {
+		return result, nil
+	}
+	if registry != nil {
+		skills, err := r.registerSkillTools(registry)
+		if err != nil {
+			return result, err
+		}
+		result.skills = skills
+	}
+	var project strings.Builder
+	register := func(probe extensionProbe) error {
+		if probe.err == nil && probe.extension.ID == "" {
+			return nil
+		}
+		if registry != nil {
+			if err := r.registerProbedExtension(registry, probe); err != nil {
+				return err
+			}
+		} else if probe.err != nil {
+			return nil
+		}
+		if probe.contextErr != nil {
+			r.notices([]string{fmt.Sprintf("extension %s project context unavailable: %v", probe.extension.ID, probe.contextErr)})
+		}
+		if probe.project != "" {
+			section := fmt.Sprintf("%s historical reference:\n%s\n", probe.extension.ID, probe.project)
+			if project.Len()+len(section) <= extensions.MaxProjectContextBytes {
+				project.WriteString(section)
+			}
+		}
+		if allowReview && probe.extension.ReviewsSessions() {
+			result.reviews = append(result.reviews, probe.extension)
+		}
+		return nil
+	}
+	seen := map[string]bool{}
+	for _, name := range r.rf.extensions {
+		if seen[name] {
+			continue
+		}
+		seen[name] = true
+		item, err := r.resources.Find("extensions", name)
+		if err != nil {
+			if registry == nil {
+				continue
+			}
+			return result, err
+		}
+		if err := register(probeExtension(ctx, item, projectWorkspace, registry != nil, allowReview)); err != nil {
+			return result, err
+		}
+	}
+	var automatic []resources.Item
+	for _, item := range r.resources.Items {
+		if item.AutoStart && !seen[item.Name] {
+			automatic = append(automatic, item)
+		}
+	}
+	const maxConcurrentProbes = 4
+	for start := 0; start < len(automatic); start += maxConcurrentProbes {
+		items := automatic[start:min(start+maxConcurrentProbes, len(automatic))]
+		probes := make([]extensionProbe, len(items))
+		var group sync.WaitGroup
+		for i, item := range items {
+			group.Go(func() { probes[i] = probeExtension(ctx, item, projectWorkspace, registry != nil, allowReview) })
+		}
+		group.Wait()
+		if ctx.Err() != nil {
+			return result, ctx.Err()
+		}
+		for _, probe := range probes {
+			if err := register(probe); err != nil {
+				if errors.Is(err, extensions.ErrBashApproval) {
+					return result, err
+				}
+				r.notices([]string{err.Error() + "; extension skipped"})
+			}
+		}
+	}
+	result.project = project.String()
+	return result, ctx.Err()
+}
+
+func (r invocation) registerSkillTools(registry *tools.Registry) (string, error) {
 	for _, tool := range r.HostTools {
 		if err := registry.Add(tool); err != nil {
 			return "", err
@@ -283,47 +375,6 @@ func (r invocation) addResources(ctx context.Context, registry *tools.Registry) 
 			return "", err
 		}
 	}
-	seen := map[string]bool{}
-	for _, name := range r.rf.extensions {
-		if seen[name] {
-			continue
-		}
-		seen[name] = true
-		item, err := r.resources.Find("extensions", name)
-		if err != nil {
-			return "", err
-		}
-		if err := r.registerExtension(ctx, registry, item); err != nil {
-			return "", err
-		}
-	}
-	var automatic []resources.Item
-	for _, item := range r.resources.Items {
-		if item.AutoStart && !seen[item.Name] {
-			automatic = append(automatic, item)
-		}
-	}
-	const maxConcurrentProbes = 4
-	for start := 0; start < len(automatic); start += maxConcurrentProbes {
-		items := automatic[start:min(start+maxConcurrentProbes, len(automatic))]
-		probes := make([]extensionProbe, len(items))
-		var group sync.WaitGroup
-		for i, item := range items {
-			group.Go(func() { probes[i] = probeExtension(ctx, item) })
-		}
-		group.Wait()
-		if ctx.Err() != nil {
-			return "", ctx.Err()
-		}
-		for _, probe := range probes {
-			if err := r.registerProbedExtension(registry, probe); err != nil {
-				if errors.Is(err, extensions.ErrBashApproval) {
-					return "", err
-				}
-				r.notices([]string{err.Error() + "; extension skipped"})
-			}
-		}
-	}
 	if len(skills) > 0 {
 		return "\n\nAvailable skills (load details only when needed):\n" + strings.Join(skills, "\n"), nil
 	}
@@ -331,26 +382,30 @@ func (r invocation) addResources(ctx context.Context, registry *tools.Registry) 
 }
 
 type extensionProbe struct {
-	extension extensions.Extension
-	elapsed   time.Duration
-	err       error
+	extension  extensions.Extension
+	elapsed    time.Duration
+	err        error
+	project    string
+	contextErr error
 }
 
-func probeExtension(ctx context.Context, item resources.Item) extensionProbe {
+func probeExtension(ctx context.Context, item resources.Item, projectWorkspace string, toolsEnabled, allowReview bool) extensionProbe {
 	e, err := extensions.Load(item)
 	if err != nil {
 		return extensionProbe{err: fmt.Errorf("extension %s: %w", item.Name, err)}
 	}
+	if !toolsEnabled && !(projectWorkspace != "" && e.ProjectContext) && !(allowReview && e.ReviewsSessions()) {
+		return extensionProbe{}
+	}
 	started := time.Now()
-	err = e.Probe(ctx)
+	project, contextErr, err := e.ProbeProject(ctx, projectWorkspace)
+	if errors.Is(err, resources.ErrPackageInactive) {
+		return extensionProbe{}
+	}
 	if err != nil {
 		err = fmt.Errorf("extension %s handshake: %w", item.Name, err)
 	}
-	return extensionProbe{extension: e, elapsed: time.Since(started), err: err}
-}
-
-func (r invocation) registerExtension(ctx context.Context, registry *tools.Registry, item resources.Item) error {
-	return r.registerProbedExtension(registry, probeExtension(ctx, item))
+	return extensionProbe{extension: e, elapsed: time.Since(started), err: err, project: project, contextErr: contextErr}
 }
 
 func (r invocation) registerProbedExtension(registry *tools.Registry, probe extensionProbe) error {

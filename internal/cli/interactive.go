@@ -38,6 +38,9 @@ type confirmation struct {
 type task func(context.Context, approval)
 
 func (r *invocation) interact(ctx context.Context, active *session.Journal) int {
+	reviewCtx, stopReview := context.WithCancel(ctx)
+	defer stopReview()
+	r.reviewContext = reviewCtx
 	defer func() {
 		if active != nil {
 			active.Close()

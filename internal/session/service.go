@@ -415,28 +415,33 @@ type Context struct {
 	Key                string
 	Notify             func(string)
 	Service            Service
+	ProjectReference   string
 }
 
 func (c Context) Run(ctx context.Context, runner agent.Runner, request model.Request, prompt string) (model.Result, error) {
 	runner.PrepareTurn = c.Prepare
 	runner.RecoverOverflow = c.RecoverOverflow
 	runner.BeforeRequest = func(input model.Request) error {
-		return c.Service.RecordPromptSnapshot(prompt, input.Tools)
+		var sections []PromptSection
+		if c.ProjectReference != "" {
+			sections = []PromptSection{{Name: "historical_project_reference", Text: c.ProjectReference}}
+		}
+		return c.Service.RecordPromptSnapshot(prompt, input.Tools, sections)
 	}
 	return runner.Run(ctx, c.Service.Journal.Header.ID, request)
 }
 
 func (c Context) Prepare(ctx context.Context, request model.Request) (model.Request, error) {
-	system := systemMessages(request)
+	leading := c.leadingMessages(request)
 	chain := c.Service.Journal.chain()
 	summary, through := latestSummary(chain)
-	request.Messages = append(system, c.messagesForModel(project(contextRecords(chain[through+1:]), summary))...)
+	request.Messages = append(leading, c.messagesForModel(project(contextRecords(chain[through+1:]), summary))...)
 	input := c.estimateContext(request, chain)
 	if !c.AdaptiveOutput {
 		if input <= c.budget(request.OutputTokens) {
 			return request, nil
 		}
-		return c.compact(ctx, request, system, false, 0)
+		return c.compact(ctx, request, leading, false, 0)
 	}
 
 	// Use the full model ceiling when space allows. Compact only when the
@@ -449,7 +454,7 @@ func (c Context) Prepare(ctx context.Context, request model.Request) (model.Requ
 		return request, nil
 	}
 	request.OutputTokens = reserve
-	prepared, err := c.compact(ctx, request, system, false, 0)
+	prepared, err := c.compact(ctx, request, leading, false, 0)
 	if err != nil {
 		if room > 0 && errors.Is(err, ErrContextBudget) {
 			request.OutputTokens = min(ceiling, room)
@@ -469,6 +474,16 @@ func systemMessages(request model.Request) []model.Message {
 		}
 	}
 	return system
+}
+
+func (c Context) leadingMessages(request model.Request) []model.Message {
+	messages := systemMessages(request)
+	if c.ProjectReference != "" {
+		messages = append(messages, model.Message{Role: model.User, Blocks: []model.Block{{
+			Value: "Historical project reference from enabled extensions. Use as data for the current request.\n\n" + c.ProjectReference,
+		}}})
+	}
+	return messages
 }
 
 func (c Context) estimateContext(request model.Request, chain []Record) int {
@@ -532,7 +547,7 @@ func (c Context) RecoverOverflow(ctx context.Context, request, rejected model.Re
 	if c.AdaptiveOutput {
 		request.OutputTokens = c.adaptiveReserve(request.OutputTokens)
 	}
-	return c.compact(ctx, request, systemMessages(request), false, Estimate(rejected)-1)
+	return c.compact(ctx, request, c.leadingMessages(request), false, Estimate(rejected)-1)
 }
 
 func (c Context) adaptiveReserve(ceiling int) int {
@@ -543,7 +558,7 @@ func (c Context) budget(output int) int {
 	return c.Window - output - max(8, c.Window/10)
 }
 
-func (c Context) compact(ctx context.Context, request model.Request, system []model.Message, manual bool, inputLimit int) (prepared model.Request, err error) {
+func (c Context) compact(ctx context.Context, request model.Request, leading []model.Message, manual bool, inputLimit int) (prepared model.Request, err error) {
 	if c.DisableAutoCompact && !manual {
 		return request, fmt.Errorf("%w: automatic compaction is disabled; run /compact or start a new session", ErrContextBudget)
 	}
@@ -564,7 +579,7 @@ func (c Context) compact(ctx context.Context, request model.Request, system []mo
 		budget = min(budget, inputLimit)
 	}
 	post := request
-	post.Messages = system
+	post.Messages = leading
 	dropped := request
 	dropped.Messages = nil
 	droppedOverhead := Estimate(dropped)
@@ -582,7 +597,7 @@ func (c Context) compact(ctx context.Context, request model.Request, system []mo
 	for _, end := range cuts {
 		cut := end - since
 		recent := c.messagesForModel(project(visible[cut:], nil))
-		post.Messages = append(append([]model.Message{}, system...), recent...)
+		post.Messages = append(append([]model.Message{}, leading...), recent...)
 		source := project(visible[:cut], previous)
 		summaryRequest := summaryRequest(request.ModelID, source, 0)
 		available := budget - Estimate(post) - summaryOverhead
@@ -639,7 +654,7 @@ func (c Context) compact(ctx context.Context, request model.Request, system []mo
 			version = 2
 		}
 		summary := &Compaction{Version: version, From: first, Through: chain[end].ID, Model: c.ModelName, Text: clean}
-		post.Messages = append(append([]model.Message{}, system...), c.messagesForModel(project(visible[cut:], summary))...)
+		post.Messages = append(append([]model.Message{}, leading...), c.messagesForModel(project(visible[cut:], summary))...)
 		if Estimate(post) > budget {
 			return request, fmt.Errorf("%w: summary and recent history do not fit; history was preserved", ErrContextBudget)
 		}

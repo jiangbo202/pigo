@@ -49,8 +49,8 @@ func (j *Journal) recordPromptSnapshot(snapshot PromptSnapshot) error {
 	return j.append(Record{Kind: PromptCheckpoint, PromptSnapshot: &snapshot})
 }
 
-func (s Service) RecordPromptSnapshot(prompt string, tools []model.Tool) error {
-	return s.Journal.recordPromptSnapshot(s.RedactPromptSnapshot(PromptSnapshot{Prompt: prompt, Tools: tools}))
+func (s Service) RecordPromptSnapshot(prompt string, tools []model.Tool, sections []PromptSection) error {
+	return s.Journal.recordPromptSnapshot(s.RedactPromptSnapshot(PromptSnapshot{Prompt: prompt, Tools: tools, Sections: sections}))
 }
 
 func (s Service) RedactPromptSnapshot(snapshot PromptSnapshot) PromptSnapshot {

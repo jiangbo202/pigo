@@ -20,6 +20,7 @@ type Item struct {
 	Updated time.Time
 	Preview string
 	Name    string
+	path    string
 }
 
 func List(dir string) ([]Item, []string, error) {
@@ -41,11 +42,13 @@ func List(dir string) ([]Item, []string, error) {
 			continue
 		}
 		saved := cache[id]
-		item, updated, err := readItem(filepath.Join(dir, entry.Name()), id, saved)
+		path := filepath.Join(dir, entry.Name())
+		item, updated, err := readItem(path, id, saved)
 		if err != nil {
 			warnings = append(warnings, fmt.Sprintf("session %s: %v", id, err))
 			continue
 		}
+		item.path = path
 		items = append(items, item)
 		if updated.Header.Size != 0 {
 			next[id] = updated

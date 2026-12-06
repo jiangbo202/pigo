@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/charmbracelet/bubbles/cursor"
 	"github.com/charmbracelet/bubbles/textarea"
@@ -87,17 +88,20 @@ const (
 )
 
 type screenOutput struct {
-	image    *model.Image
-	text     string
-	markdown bool
-	thinking bool
-	help     bool
-	panel    transcriptPanel
-	private  bool
+	image        *model.Image
+	text         string
+	markdown     bool
+	thinking     bool
+	help         bool
+	panel        transcriptPanel
+	private      bool
+	historyMatch bool
 }
 type screenHistory struct {
-	log    transcriptLog
-	inputs []string
+	log          transcriptLog
+	inputs       []string
+	focus        bool
+	focusMissing bool
 }
 type screenDone struct{ flushed bool }
 type screenDraft struct {
@@ -200,7 +204,7 @@ func newScreen(ctx context.Context, run invocation, active *session.Journal, the
 	if active != nil {
 		m.sessionName = active.Name()
 	}
-	restored := m.savedHistory(active)
+	restored := m.savedHistory(active, nil)
 	m.log, m.history = restored.log, restored.inputs
 	m.recall = len(m.history)
 	m.append(extensionStartup(run.resources, run.rf.extensions, theme.Status, color))
@@ -286,7 +290,7 @@ func (m *screen) append(value string) {
 	m.log.append(screenOutput{text: value})
 }
 
-func (m *screen) savedHistory(active *session.Journal) screenHistory {
+func (m *screen) savedHistory(active *session.Journal, focus *session.SearchHit) screenHistory {
 	if active == nil {
 		return screenHistory{log: transcriptLog{imageMode: terminalPreviewMode(m.run.Env)}}
 	}
@@ -315,25 +319,86 @@ func (m *screen) savedHistory(active *session.Journal) screenHistory {
 		command:  func(panel transcriptPanel) screenWriter { return screenWriter{panel: panel, send: send} },
 		theme:    m.theme, color: m.color,
 	}
-	for size, i := 0, len(records)-1; i >= 0 && size < screenScrollback; i-- {
+	limit := screenScrollback
+	if focus != nil {
+		limit -= 8 << 10
+	}
+	focused := false
+	for size, i := 0, len(records)-1; i >= 0 && size < limit; i-- {
 		entries = nil
 		view.savedRecord(records[i])
 		if len(entries) > 0 {
-			tail = append(tail, entries)
+			entrySize := 1
 			for _, entry := range entries {
-				size += len(entry.text)
+				entrySize += len(entry.text)
 			}
+			if focus != nil && entrySize > limit-size {
+				if size != 0 {
+					break
+				}
+				// Preserve the end of an unusually large latest message.
+				entries = savedOutputTail(entries, limit-1)
+				entrySize = limit
+			}
+			if focus != nil && records[i].ID == focus.MessageID {
+				entries = append([]screenOutput{historyMatchOutput(*focus)}, entries...)
+				focused = true
+			}
+			tail = append(tail, entries)
+			size += entrySize
 		}
 	}
 	slices.Reverse(tail)
 	log := transcriptLog{imageMode: terminalPreviewMode(m.run.Env)}
+	if focus != nil && !focused {
+		for _, record := range records {
+			if record.ID == focus.MessageID {
+				log.append(historyMatchOutput(*focus))
+				entries = nil
+				view.savedRecord(record)
+				remaining := 6 << 10
+				for _, entry := range entries {
+					if len(entry.text) > remaining {
+						break
+					}
+					log.append(entry)
+					remaining -= len(entry.text)
+				}
+				if len(tail) != 0 {
+					log.append(screenOutput{text: "\n── Recent conversation ──\n\n"})
+				}
+				focused = true
+				break
+			}
+		}
+	}
 	for _, parts := range tail {
 		for _, part := range parts {
 			log.append(part)
 		}
 		log.append(screenOutput{text: "\n"})
 	}
-	return screenHistory{log: log, inputs: inputs}
+	return screenHistory{log: log, inputs: inputs, focus: focused, focusMissing: focus != nil && !focused}
+}
+
+func historyMatchOutput(hit session.SearchHit) screenOutput {
+	return screenOutput{text: "Search match · " + terminalText(hit.Excerpt) + "\n", historyMatch: true}
+}
+
+func savedOutputTail(entries []screenOutput, limit int) []screenOutput {
+	for i := len(entries) - 1; i >= 0; i-- {
+		if len(entries[i].text) <= limit {
+			limit -= len(entries[i].text)
+			continue
+		}
+		start := len(entries[i].text) - limit
+		for start < len(entries[i].text) && !utf8.RuneStart(entries[i].text[start]) {
+			start++
+		}
+		entries[i].text = entries[i].text[start:]
+		return entries[i:]
+	}
+	return entries
 }
 
 func (m *screen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -348,6 +413,9 @@ func (m *screen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 func (m *screen) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
+	case resumeSearchResult:
+		m.showResumeResults(msg)
+		return m, nil
 	case extensionStatusTick:
 		m.extensionStatus = ""
 		if sessionID := m.extensionSessionID(); sessionID != "" {
@@ -434,6 +502,12 @@ func (m *screen) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.recall, m.draft = len(m.history), ""
 		m.copyStatus = ""
 		m.refresh(true)
+		if msg.focus && !m.regular {
+			m.pager.SetYOffset(m.log.matchLine)
+		}
+		if msg.focusMissing {
+			m.copyStatus = "Search match is no longer on the active branch"
+		}
 		return m, m.nextUpdate
 	case screenOutput:
 		follow := m.pager.AtBottom()
@@ -805,6 +879,10 @@ func (m *screen) nextUpdate() tea.Msg {
 }
 
 func (m *screen) start(dispatch func(*invocation, **session.Journal) (task, bool), private bool) tea.Cmd {
+	return m.startWithHistoryFocus(dispatch, private, nil)
+}
+
+func (m *screen) startWithHistoryFocus(dispatch func(*invocation, **session.Journal) (task, bool), private bool, focus *session.SearchHit) tea.Cmd {
 	ctx, cancel := context.WithCancel(m.ctx)
 	m.cancel = cancel
 	m.result = make(chan screenResult, 1)
@@ -831,7 +909,7 @@ func (m *screen) start(dispatch func(*invocation, **session.Journal) (task, bool
 	run.Output = output
 	run.Diagnostics = output
 	run.restoreHistory = func(journal *session.Journal) {
-		send(m.savedHistory(journal))
+		send(m.savedHistory(journal, focus))
 	}
 	run.restoreDraft = func(draft session.Draft, keepExisting bool) {
 		send(screenDraft{draft: draft, keepExisting: keepExisting})

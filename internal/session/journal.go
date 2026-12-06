@@ -2,6 +2,7 @@ package session
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
@@ -201,7 +202,7 @@ func Open(dir, id string) (*Journal, error) {
 	if err != nil {
 		return nil, err
 	}
-	j, err := load(f, id)
+	j, err := load(context.Background(), f, id, true)
 	if err != nil {
 		f.Close()
 		return nil, err
@@ -209,7 +210,7 @@ func Open(dir, id string) (*Journal, error) {
 	return j, nil
 }
 
-func load(f *os.File, id string) (*Journal, error) {
+func load(ctx context.Context, f *os.File, id string, writable bool) (*Journal, error) {
 	info, err := f.Stat()
 	if err != nil {
 		return nil, err
@@ -238,8 +239,10 @@ func load(f *os.File, id string) (*Journal, error) {
 		return nil, err
 	}
 	j := memory(header)
-	j.file, j.writer, j.size = f, f, last
 	for number := 2; len(rest) != 0; number++ {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		var line []byte
 		line, rest, _ = bytes.Cut(rest, []byte("\n"))
 		var rec Record
@@ -252,6 +255,10 @@ func load(f *os.File, id string) (*Journal, error) {
 		}
 		j.apply(rec, pos)
 	}
+	if !writable {
+		return j, nil
+	}
+	j.file, j.writer, j.size = f, f, last
 	if last != len(data) {
 		backup := f.Name() + ".recovery-" + rand.Text() + ".bak"
 		if err := backupFile(backup, data); err != nil {

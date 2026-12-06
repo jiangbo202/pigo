@@ -37,6 +37,18 @@ Pigo 先处理通过 `--allow-extension` 显式指定的扩展，再处理自动
 
 扩展可在 `status_path` 原子写入包含 `queued`、`running` 和 `finished` 三个非负整数的 JSON 摘要。终端在对应会话中轮询并显示计数。该文件仅供显示。
 
+### 项目参考上下文
+
+可执行扩展在 `hostContext` 之外声明 `"projectContext": true` 后，兼容宿主可在正常握手之后发送 `context/project`。参数只有 `workspace`，为当前工作目录。响应 `result.text` 为 UTF-8 文本，无内容时返回空字符串。宿主只在可信工作区的普通模型请求中向已授权的扩展询问，等待最多 500 毫秒。返回失败或超时会略过这段内容，工具仍可注册。
+
+各扩展合计最多提供 2048 字节。Pigo 会脱敏已知凭据，把内容作为历史参考加入模型请求，并将它记录到提示快照的 `historical_project_reference` 段。会话恢复使用当前选定的参考，历史快照只供检查。扩展应只提供用户已选择的内容，因为这段参考会发送给当前模型。
+
+### 会话后台复盘
+
+声明 `"sessionReview": true` 和 `"hostContext": true` 的可执行扩展，在安装并启用后，可在持久终端或 RPC 会话成功处理请求后收到后台复盘。扩展可用 `reviewMinTurns` 声明所需的最少成功轮数，范围是一到六，省略时为一轮。扩展自行决定何时跳过复盘。宿主每进程同时处理一个复盘，繁忙时会跳过本次触发。单次最多 30 秒，关闭交互宿主会取消正在执行的复盘。
+
+`review/plan` 携带 `workspace`、`session_id`、专属 `review_path` 和最多六轮已完成的 `turns`。每轮有 `end_id` 和脱敏后的 `entries`，条目包含 `id`、`kind` 和 `text`。宿主仅提供有限的对话文本和工具状态。扩展可以返回空对象跳过，或提供 `instructions` 和 `input`，分别最多 2048 字节和 20 KiB。宿主用当前已配置的模型发出一次无工具请求，保留自身凭据，再通过 `review/finish` 将文本传回扩展。完成时扩展返回 `{"saved":true}`。模型失败或扩展退出不影响前台请求。`tool/call` 的宿主上下文也包含 `review_path`，供相同扩展查看复盘记录。
+
 ### 工具进度
 
 当 `host.capabilities` 包含 `tool_progress`，扩展可在进行中的工具调用返回最终响应前，向 stdout 发送不带 `id` 的 JSONL 通知。

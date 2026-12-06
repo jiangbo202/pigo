@@ -31,6 +31,8 @@ Like Pi, Pigo distinguishes **packages** from **extensions**.
 
 **Subagents** is an optional package for read-only delegation and background workflows. Pigo's chat, built-in tools, sessions, and other extensions work independently of it. [Subagents setup](https://github.com/jiangbo202/pigo-extensions/tree/main/subagents)
 
+**Pigo Memory** is an optional package for project notes, linked topics, and automatic session reviews. [Pigo Memory setup (Chinese)](extensions.md#pigo-memory-可选扩展)
+
 ## Documentation
 
 [Documentation index](README.md) · [Go SDK guide (Chinese, with Go examples)](sdk.md) · [Architecture and task flow](architecture.md) · [Contributing](development.md) · [Changelog](CHANGELOG.md)

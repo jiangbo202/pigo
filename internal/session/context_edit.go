@@ -139,6 +139,18 @@ func contextRecords(raw []Record) []Record {
 	return visible
 }
 
+// RecentReviewRecords takes a bounded snapshot of the active branch and applies
+// its context edits before any historical text is shared with a reviewer.
+func (j *Journal) RecentReviewRecords() []Record {
+	const maxRecords = 192
+	var recent []Record
+	for id := j.head; id != rootID && len(recent) < maxRecords; id = j.nodes[id].Parent {
+		recent = append(recent, j.nodes[id])
+	}
+	slices.Reverse(recent)
+	return contextRecords(recent)
+}
+
 func replaceContent(record Record, replacement *model.Message) Record {
 	if replacement == nil {
 		record.Kind = ""

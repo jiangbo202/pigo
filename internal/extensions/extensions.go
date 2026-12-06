@@ -34,6 +34,9 @@ type Manifest struct {
 	HostContext          bool                  `json:"hostContext,omitempty"`
 	TaskInspector        bool                  `json:"taskInspector,omitempty"`
 	TaskMessages         bool                  `json:"taskMessages,omitempty"`
+	ProjectContext       bool                  `json:"projectContext,omitempty"`
+	SessionReview        bool                  `json:"sessionReview,omitempty"`
+	ReviewMinTurns       int                   `json:"reviewMinTurns,omitempty"`
 	Entry                string                `json:"entry"`
 	Tools                []tools.ExtensionTool `json:"tools"`
 	BashApprovalPatterns []string              `json:"bashApprovalPatterns,omitempty"`
@@ -47,6 +50,7 @@ type HostContext struct {
 	SessionID    string   `json:"session_id"`
 	StatusPath   string   `json:"status_path,omitempty"`
 	TaskPath     string   `json:"task_path,omitempty"`
+	ReviewPath   string   `json:"review_path,omitempty"`
 	Capabilities []string `json:"capabilities,omitempty"`
 	AgentDir     string   `json:"-"`
 }
@@ -94,6 +98,12 @@ func Load(item resources.Item) (Extension, error) {
 	if (m.TaskInspector || m.TaskMessages) && (!m.HostContext || m.BashApprovalPatterns != nil) {
 		return Extension{}, errors.New("session tasks require an executable extension with host context")
 	}
+	if (m.ProjectContext || m.SessionReview) && (!m.HostContext || m.BashApprovalPatterns != nil) {
+		return Extension{}, errors.New("project context and session review require an executable extension with host context")
+	}
+	if m.ReviewMinTurns < 0 || m.ReviewMinTurns > MaxReviewTurns || (m.ReviewMinTurns != 0 && !m.SessionReview) {
+		return Extension{}, fmt.Errorf("reviewMinTurns requires sessionReview and must be between 1 and %d when set", MaxReviewTurns)
+	}
 	if m.BashApprovalPatterns != nil {
 		if len(m.BashApprovalPatterns) == 0 || len(m.BashApprovalPatterns) > 32 || len(m.Tools) != 0 || m.Entry != "" {
 			return Extension{}, ErrBashApproval
@@ -119,22 +129,49 @@ func Load(item resources.Item) (Extension, error) {
 }
 
 func (e Extension) Probe(ctx context.Context) error {
+	_, _, err := e.ProbeProject(ctx, "")
+	return err
+}
+
+const MaxProjectContextBytes = 2048
+
+// ProbeProject can read optional project context during the usual handshake.
+// A context failure does not prevent the caller from registering working tools.
+func (e Extension) ProbeProject(ctx context.Context, workspace string) (text string, contextErr, probeErr error) {
 	if len(e.bashApprovalPatterns) != 0 {
 		if err := e.Item.VerifyCode(); err != nil {
-			return fmt.Errorf("%w: %w", ErrBashApproval, err)
+			return "", nil, fmt.Errorf("%w: %w", ErrBashApproval, err)
 		}
-		return nil
+		return "", nil, nil
 	}
 	conn, err := e.start(ctx)
 	if err != nil {
-		return err
+		return "", nil, err
 	}
 	defer conn.close()
 	if err := conn.handshake(ctx, e.ID); err != nil {
-		return err
+		return "", nil, err
+	}
+	if e.ProjectContext && workspace != "" {
+		readCtx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+		defer cancel()
+		params := map[string]string{"workspace": workspace}
+		var result struct {
+			Text string `json:"text"`
+		}
+		contextErr = conn.rpc(readCtx, request{ID: 2, Method: "context/project", Params: params}, &result)
+		if contextErr == nil {
+			if len(result.Text) > MaxProjectContextBytes || strings.ContainsFunc(result.Text, func(r rune) bool {
+				return unicode.IsControl(r) && r != '\n' && r != '\t'
+			}) {
+				contextErr = errors.New("extension returned invalid project context")
+			} else {
+				text = strings.TrimSpace(result.Text)
+			}
+		}
 	}
 	conn.shutdown()
-	return nil
+	return text, contextErr, nil
 }
 
 // InspectTask requests read-only detail for a task in the active session.
@@ -210,6 +247,11 @@ type process struct {
 }
 
 func (e Extension) start(ctx context.Context) (*process, error) {
+	if e.Item.AutoStart && (e.ProjectContext || e.SessionReview) {
+		if err := e.Item.VerifyActivation(); err != nil {
+			return nil, err
+		}
+	}
 	if err := e.Item.VerifyCode(); err != nil {
 		return nil, err
 	}
@@ -390,6 +432,9 @@ func (e Extension) call(ctx context.Context, name string, args json.RawMessage) 
 			if e.Item.AutoStart {
 				host.StatusPath = StatusPath(host.AgentDir, e.ID, host.SessionID)
 				host.TaskPath = TaskPath(host.AgentDir, e.ID, host.SessionID)
+				if e.SessionReview {
+					host.ReviewPath = reviewPath(host.AgentDir, e.ID, host.Workspace)
+				}
 				if e.TaskMessages {
 					host.Capabilities = append(host.Capabilities, "task_messages", "task_steering")
 				}
