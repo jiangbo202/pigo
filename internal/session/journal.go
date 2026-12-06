@@ -34,6 +34,7 @@ type Kind string
 const (
 	User             Kind = "user"
 	Steering         Kind = "steering"
+	ExtensionMessage Kind = "extension_message"
 	Assistant        Kind = "assistant"
 	Intent           Kind = "tool_intent"
 	ToolResult       Kind = "tool_result"
@@ -49,6 +50,10 @@ const (
 	PromptCheckpoint Kind = "prompt_snapshot"
 )
 
+func (r Record) opensRun() bool {
+	return r.Kind == User || (r.Kind == ExtensionMessage && r.TriggerTurn)
+}
+
 type Header struct {
 	Version   int       `json:"schema_version"`
 	ID        string    `json:"session_id"`
@@ -57,6 +62,7 @@ type Header struct {
 }
 
 type Record struct {
+	TriggerTurn    bool            `json:"trigger_turn,omitempty"`
 	TargetID       string          `json:"target_id,omitempty"`
 	SwitchFrom     string          `json:"switch_from,omitempty"`
 	ID             string          `json:"id"`
@@ -436,6 +442,12 @@ func (j *Journal) validate(rec Record) (position, error) {
 			break
 		}
 		return position{running: true}, nil
+	case ExtensionMessage:
+		steering := rec.RunID != ""
+		if steering == p.running && !pending && (!steering || !rec.TriggerTurn) &&
+			filepath.IsAbs(rec.Workspace) && validUserMessage(rec.Message) && rec.Value != "" && len(rec.Value) <= 97 {
+			return position{running: steering || rec.TriggerTurn}, nil
+		}
 	case Assistant:
 		if !p.running || p.finished || pending || !validMessage(rec.Message, model.Assistant) {
 			break
@@ -557,7 +569,7 @@ func (j *Journal) checkpoint(id string) bool {
 		return true
 	}
 	switch j.nodes[id].Kind {
-	case User, Steering, Assistant, ToolResult, End, BranchSummary, Model, Summary, Shell, ContextEdit, PromptCheckpoint:
+	case User, Steering, ExtensionMessage, Assistant, ToolResult, End, BranchSummary, Model, Summary, Shell, ContextEdit, PromptCheckpoint:
 		return true
 	}
 	return false

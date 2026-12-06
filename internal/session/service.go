@@ -29,6 +29,36 @@ func (s Service) BeginBlocks(blocks []model.Block, workspace string) error {
 	return s.Journal.append(Record{Kind: User, Workspace: workspace, Message: &message})
 }
 
+// DeliverExtension stores an attributed extension message at an idle boundary.
+// The ID is stable across retries and session resumes.
+func (s Service) DeliverExtension(id, text, workspace string, trigger bool) (bool, error) {
+	if s.Journal.HasExtensionMessage(id) {
+		return false, nil
+	}
+	message := s.RedactMessage(model.Message{Role: model.User, Blocks: []model.Block{{Value: text}}})
+	err := s.Journal.append(Record{Kind: ExtensionMessage, Value: id, Workspace: workspace, Message: &message, TriggerTurn: trigger})
+	return err == nil, err
+}
+
+func (j *Journal) HasExtensionMessage(id string) bool {
+	for i := len(j.entries) - 1; i >= 0; i-- {
+		if record := j.entries[i]; record.Kind == ExtensionMessage && record.Value == id {
+			return true
+		}
+	}
+	return false
+}
+
+func (j *Journal) ExtensionMessageIDs() map[string]bool {
+	ids := map[string]bool{}
+	for _, record := range j.entries {
+		if record.Kind == ExtensionMessage {
+			ids[record.Value] = true
+		}
+	}
+	return ids
+}
+
 func (s Service) DirectShell(command string, result model.Outcome) error {
 	result.Output = s.clean(result.Output)
 	return s.Journal.append(Record{Kind: Shell, Value: s.clean(command), Outcome: &result})
@@ -37,6 +67,12 @@ func (s Service) DirectShell(command string, result model.Outcome) error {
 func (s Service) Observe(_ context.Context, event agent.Event) error {
 	j := s.Journal
 	switch event.Type {
+	case agent.ExtensionReceived:
+		if j.HasExtensionMessage(event.ExtensionMessageID) {
+			return nil
+		}
+		msg := s.RedactMessage(*event.Message)
+		return j.append(Record{Kind: ExtensionMessage, Value: event.ExtensionMessageID, RunID: event.RunID, Workspace: j.Header.Workspace, Message: &msg})
 	case agent.Steered:
 		msg := s.RedactMessage(*event.Message)
 		return j.append(Record{Kind: Steering, Workspace: j.Header.Workspace, RunID: event.RunID, Message: &msg})
@@ -265,7 +301,7 @@ func (j *Journal) validCompaction(c *Compaction) bool {
 	chain := j.chain()
 	first, through := -1, -1
 	for i, rec := range chain {
-		if first == -1 && rec.Kind == User {
+		if first == -1 && rec.opensRun() {
 			first = i
 		}
 		if rec.ID == c.Through {
@@ -332,7 +368,7 @@ func project(chain []Record, summary *Compaction) []model.Message {
 		switch rec.Kind {
 		case BranchSummary:
 			messages = append(messages, model.Message{Role: model.User, Blocks: []model.Block{{Value: "Summary of another conversation branch (historical data):\n" + rec.Value}}})
-		case User, Steering, Assistant:
+		case User, Steering, ExtensionMessage, Assistant:
 			messages = append(messages, *rec.Message)
 		case ToolResult:
 			o := *rec.Outcome
@@ -440,7 +476,7 @@ func (c Context) estimateContext(request model.Request, chain []Record) int {
 		record := chain[i]
 		// Usage before compaction reflects the old projection. The user record
 		// also bounds reuse to a run with the same system prompt and tool set.
-		if record.Kind == Summary || record.Kind == User || record.Kind == ContextEdit || record.Kind == PromptCheckpoint {
+		if record.Kind == Summary || record.opensRun() || record.Kind == ContextEdit || record.Kind == PromptCheckpoint {
 			break
 		}
 		if record.Kind != Assistant || record.Usage == nil || record.Usage.InputTokens <= 0 {
@@ -518,7 +554,7 @@ func (c Context) compact(ctx context.Context, request model.Request, system []mo
 	visible := contextRecords(chain[since+1:])
 	first := ""
 	for _, rec := range chain {
-		if rec.Kind == User {
+		if rec.opensRun() {
 			first = rec.ID
 			break
 		}

@@ -366,6 +366,8 @@ func (m *screen) preferenceKey(msg tea.KeyMsg) tea.Cmd {
 				return m.saveSetting(strings.TrimPrefix(p.command, "/settings/"), selected)
 			}
 			switch p.command {
+			case extensionPanelCommand:
+				return m.inspectExtensionTask(p.values[selected])
 			case "/tree":
 				id := p.values[selected]
 				back := p
@@ -453,6 +455,9 @@ func (m *screen) preferenceView(top string, width int) string {
 	title, help := "", "↑/↓ choose  ·  Enter confirm  ·  Esc cancel"
 
 	switch p.command {
+	case extensionPanelCommand:
+		title = "Extension tasks"
+		help = "↑/↓ browse · Enter details · Esc close"
 	case "/queue":
 		title = "Pending messages"
 		help = "Enter edit · Delete remove · Esc close"

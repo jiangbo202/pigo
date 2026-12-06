@@ -36,6 +36,12 @@ Pigo CLI 默认直接执行模型请求的 Bash 命令。用 `pigo --allow-bash=
 
 工具返回的图片与原工具调用一起保存，可在终端历史和 HTML 导出中查看。支持图片输入的模型可以读取这些图片。JSON 和 RPC 的 `tool_finished` 事件随工具结果发送图片和结构化详情。
 
+### 可选的后台扩展任务
+
+`/extension-tasks` 显示已启用扩展为当前会话提供的任务。用方向键浏览，按 Enter 查看所选任务的详情，按 Esc 关闭。未安装任务扩展时，面板没有任务，日常交互照常使用。
+
+安装并启动 Subagents 的后台 worker 后，可要求 Pigo 在后台委派只读任务。默认情况下，任务完成时，主会话会在当前工具批次结束后收到通知，也可以在空闲时自动跟进。通知写入原会话，恢复会话时会去重。 [Subagents 配置](extensions.md#subagents-可选扩展)
+
 ## 从脚本和程序调用
 
 用 `-p` 运行单次提示。加 `--mode json` 时，每行输出一个 JSON 事件。
@@ -49,6 +55,8 @@ pigo --mode json --no-session -p '用一句话介绍 Pigo'
 
 CLI 和 Go SDK 读取 `models.json` 中相同的兼容端点选项，包括 `maxTokensField` 和 `omitStreamUsage`。通过 CLI 添加自定义端点时，这两个选项分别对应 `--max-tokens-field` 和 `--omit-stream-usage`。
 
+用 `pigo --read-only` 启动可限制模型工具权限。工具列表只提供读取权限的工具，分派时也执行同一限制。该选项可用于独立 RPC 子会话。
+
 ### Go SDK 的运行与消息队列
 
 Go 宿主可以用 `Steer` 补充当前运行的指令，用 `FollowUp` 排队等当前运行成功后执行。用 `Snapshot` 读取运行状态，用 `WaitIdle` 等待自动跟进及清理完成。 [Go SDK 指南与代码示例](sdk.md)
@@ -56,6 +64,8 @@ Go 宿主可以用 `Steer` 补充当前运行的指令，用 `FollowUp` 排队�
 ### 运行事件
 
 JSON、RPC 和 Go SDK 通过会话 ID、运行 ID、轮次 ID 和递增的 `seq` 关联同一任务。`turn_finished` 表示模型回复已完成。随后的 `turn_completed` 表示这一轮的工具结果已记录，并附带 `tool_results`。没有工具调用时，`turn_completed` 紧跟模型回复。中途失败或取消的轮次可能缺少 `turn_completed`，运行结果以 `run_finished` 为准。
+
+`tool_progress` 是扩展工具执行中的可选进度事件，使用 `tool_call_id` 关联最终工具结果。交互会话在运行中收到扩展完成消息时发布 `extension_received` 事件，用 `extension_message_id` 关联扩展和任务。会话 JSONL 使用 `extension_message` 记录保存消息。 [扩展协议](extensions/protocol-v1.md#工具进度)
 
 `compaction_started` 在发出摘要请求前发布，`compaction_finished` 报告摘要保存成功或失败、取消等结果。`compaction.reason` 为 `manual`、`threshold` 或 `overflow`。单独运行 `--compact` 时，压缩事件使用自己的运行 ID。`retry_scheduled` 带原因、重试次数、上限及等待毫秒数，覆盖暂时性故障和压缩后的溢出恢复。
 

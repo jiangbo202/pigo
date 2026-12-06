@@ -50,6 +50,8 @@ func (j *Journal) ExportHTML(w io.Writer) error {
 		switch record.Kind {
 		case User, Steering:
 			row.Role = "You"
+		case ExtensionMessage:
+			row.Role = "Extension"
 		case Assistant:
 			row.Role = "Pigo"
 		case BranchSummary:

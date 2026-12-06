@@ -22,7 +22,9 @@ const (
 	TurnFinished       EventType = "turn_finished"
 	TurnCompleted      EventType = "turn_completed"
 	Steered            EventType = "steered"
+	ExtensionReceived  EventType = "extension_received"
 	ToolStarted        EventType = "tool_started"
+	ToolProgress       EventType = "tool_progress"
 	ToolFinished       EventType = "tool_finished"
 	CompactionStarted  EventType = "compaction_started"
 	CompactionFinished EventType = "compaction_finished"
@@ -40,23 +42,29 @@ const (
 )
 
 type Event struct {
-	Type        EventType
-	SessionID   string
-	RunID       string
-	TurnID      string
-	ToolCallID  string
-	ToolName    string
-	Seq         int
-	Text        string
-	Status      RunStatus
-	Usage       *model.Usage
-	Message     *model.Message
-	Outcome     *model.Outcome
-	ToolResults []model.Outcome
-	Retry       *RetryInfo
-	Compaction  *CompactionInfo
-	Err         error
-	Detail      string
+	Type               EventType
+	SessionID          string
+	RunID              string
+	TurnID             string
+	ToolCallID         string
+	ToolName           string
+	Seq                int
+	Text               string
+	Status             RunStatus
+	Usage              *model.Usage
+	Message            *model.Message
+	Outcome            *model.Outcome
+	ToolResults        []model.Outcome
+	Retry              *RetryInfo
+	Compaction         *CompactionInfo
+	Err                error
+	Detail             string
+	ExtensionMessageID string
+}
+
+type ExtensionInput struct {
+	ID   string
+	Text string
 }
 
 type RetryInfo struct {
@@ -84,19 +92,21 @@ type Limits struct {
 }
 
 type Runner struct {
-	Model              model.Client
-	Key                string
-	Tools              *tools.Registry
-	Limits             Limits
-	Observe            Observer
-	PrepareTurn        func(context.Context, model.Request) (model.Request, error)
-	BeforeRequest      func(model.Request) error
-	RecoverOverflow    func(context.Context, model.Request, model.Request) (model.Request, error)
-	Steering           <-chan string
-	SteeringOneAtATime bool
-	PollSteering       func() []string
-	PendingSteering    func() bool
-	Approve            func(context.Context, model.ToolCall, string) (bool, error)
+	Model                  model.Client
+	Key                    string
+	Tools                  *tools.Registry
+	Limits                 Limits
+	Observe                Observer
+	PrepareTurn            func(context.Context, model.Request) (model.Request, error)
+	BeforeRequest          func(model.Request) error
+	RecoverOverflow        func(context.Context, model.Request, model.Request) (model.Request, error)
+	Steering               <-chan string
+	SteeringOneAtATime     bool
+	PollSteering           func() []string
+	PendingSteering        func() bool
+	PollExtensionInputs    func() []ExtensionInput
+	PendingExtensionInputs func() bool
+	Approve                func(context.Context, model.ToolCall, string) (bool, error)
 }
 
 var ErrBudget = errors.New("run budget exhausted")
@@ -167,6 +177,15 @@ func (r Runner) Run(parent context.Context, sessionID string, request model.Requ
 				return model.Result{}, err
 			}
 			request.Messages = append(request.Messages, message)
+		}
+		if r.PollExtensionInputs != nil {
+			for _, input := range r.PollExtensionInputs() {
+				message := model.Message{Role: model.User, Blocks: []model.Block{{Value: input.Text}}}
+				if err := emit(turnCtx, Event{Type: ExtensionReceived, ExtensionMessageID: input.ID, Message: &message}); err != nil {
+					return model.Result{}, err
+				}
+				request.Messages = append(request.Messages, message)
+			}
 		}
 		if err := emit(ctx, Event{Type: TurnStarted, TurnID: turnID}); err != nil {
 			return model.Result{}, err
@@ -245,7 +264,7 @@ func (r Runner) Run(parent context.Context, sessionID string, request model.Requ
 			if err := emit(turnCtx, Event{Type: TurnCompleted}); err != nil {
 				return model.Result{}, err
 			}
-			if !turnLimitReached && r.hasSteering() {
+			if !turnLimitReached && (r.hasSteering() || (r.PendingExtensionInputs != nil && r.PendingExtensionInputs())) {
 				request.Messages = append(request.Messages, response.Message)
 				continue
 			}
@@ -291,7 +310,9 @@ func (r Runner) Run(parent context.Context, sessionID string, request model.Requ
 				if err := ctx.Err(); err != nil {
 					result.Status, result.Output = model.ToolInterrupted, err.Error()
 				} else {
-					result = action.Apply(ctx)
+					result = action.Apply(tools.WithProgress(ctx, func(ctx context.Context, text string) error {
+						return emit(ctx, Event{Type: ToolProgress, TurnID: turnID, ToolCallID: call.ID, ToolName: call.Name, Text: text})
+					}))
 				}
 			}
 			if !result.ValidPayload() {

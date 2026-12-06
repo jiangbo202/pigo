@@ -46,7 +46,7 @@ Go SDK 通过 `sdk.Steered` 通知补充指令已进入对话。跟进任务会�
 | --- | --- | --- |
 | 消息粒度 | 用 `text_delta`、`turn_finished` 表达模型输出，用 `tool_finished` 表达工具结果。 | 有 `message_start`、`message_update` 和 `message_end`，用户、助手和工具结果都能走消息事件。 |
 | 轮次结束 | `turn_finished` 先于工具执行，`turn_completed` 才是整轮结束并携带结果。 | `turn_end` 在助手和工具结果消息之后发布，语义接近 Pigo 的 `turn_completed`。 |
-| 工具事件 | Agent 循环顺序执行工具，公开开始和完成事件。 | 另有 `tool_execution_update`，支持工具进度，配置为并行执行时可按完成顺序交错出现。 |
+| 工具事件 | Agent 循环顺序执行工具，公开开始、扩展工具进度和完成事件。 | `tool_execution_update` 支持工具进度，配置为并行执行时可按完成顺序交错出现。 |
 | 运行结束与空闲 | Agent 发出 `run_finished`，RPC 会话随后可能接续队列，或另发 `session/idle`。 | `agent_end` 是 Agent 的最后一条运行事件，空闲状态要等异步订阅者结束。 |
 | 订阅与拦截 | 终端、JSON、RPC 和 SDK 观察运行事件。审批回调与 Bash 审批规则有独立入口。 | 另有扩展钩子，例如 `context`、`tool_call` 和 `tool_result`，可按钩子契约修改内容或拦截调用。 |
 | 重试与压缩 | `retry_scheduled` 报告计划重试，最终状态由运行事件报告。压缩事件也进入统一事件流。 | 会话层分别提供 `auto_retry_start/end` 和 `compaction_start/end` 等事件。 |

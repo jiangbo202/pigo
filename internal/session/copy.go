@@ -24,6 +24,10 @@ func (j *Journal) Checkpoints() (items []Checkpoint, current string) {
 		switch record.Kind {
 		case User:
 			ancestor.ForkFrom, ancestor.Prompt, ancestor.UserID = record.Parent, record.Message.Blocks[0].Value, record.ID
+		case ExtensionMessage:
+			if record.TriggerTurn {
+				ancestor.ForkFrom, ancestor.Prompt, ancestor.UserID = record.Parent, record.Message.Blocks[0].Value, ""
+			}
 		case End:
 			item := Checkpoint{
 				ID: record.ID, Parent: ancestor.ID, ForkFrom: ancestor.ForkFrom, Prompt: ancestor.Prompt, UserID: ancestor.UserID,

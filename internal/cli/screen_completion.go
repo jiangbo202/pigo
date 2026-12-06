@@ -25,6 +25,7 @@ var builtInSlashCommands = []slashCommand{
 	{"/editor", "Edit the draft in VISUAL or EDITOR"},
 	{"/label", "Label a conversation message"},
 	{"/queue", "View, edit or remove queued messages"},
+	{extensionPanelCommand, "Inspect tasks from installed extensions"},
 	{"/settings", "Configure appearance and behavior"},
 	{"/cancel", "Cancel the current task"},
 	{"/clone", "Copy the current conversation branch"},

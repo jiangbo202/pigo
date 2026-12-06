@@ -69,10 +69,12 @@ const (
 	TurnFinished       = agent.TurnFinished
 	TurnCompleted      = agent.TurnCompleted
 	Steered            = agent.Steered
+	ExtensionReceived  = agent.ExtensionReceived
 	CompactionStarted  = agent.CompactionStarted
 	CompactionFinished = agent.CompactionFinished
 	RetryScheduled     = agent.RetryScheduled
 	ToolStarted        = agent.ToolStarted
+	ToolProgress       = agent.ToolProgress
 	ToolFinished       = agent.ToolFinished
 	RunFinished        = agent.RunFinished
 )

@@ -19,10 +19,18 @@ pigo package install github:jiangbo202/pigo-extensions/web-access@1.1.0
 
 新版扩展提供 macOS 和 Linux 的 x86-64、ARM64 归档。通过 GitHub 安装时，请使用支持按平台选择扩展包的 Pigo。安装器按 Pigo 可执行文件的架构选择归档。如果报 `no package for`，请检查 Release 中是否有报错所列平台的归档。
 
+### Subagents 可选扩展
+
+Pigo 的对话、内置工具、会话恢复和其他扩展可以独立使用。需要只读子代理、并行或后台工作流时，在用户范围安装 `subagents`，为子代理准备独立的模型配置。后台工作流还需要运行扩展自带的 worker。安装和配置步骤见扩展仓库。 [Subagents 安装与验证](https://github.com/jiangbo202/pigo-extensions/tree/main/subagents)
+
+在支持任务接口的 Pigo 中，输入 `/extension-tasks` 可查看当前会话的扩展任务，按 Enter 查看任务详情。后台完成消息默认在当前工具批次结束后进入同一次运行的下一轮模型请求，或在空闲时启动跟进。可在 `subagents.json` 中用 `completionDelivery` 改为等待当前运行结束、只追加消息或只显示任务状态。 [交互用法](usage.md#可选的后台扩展任务) · [宿主协议](extensions/protocol-v1.md#完成消息)
+
+运行 `pigo package disable subagents` 可以停用该包。另行启动的 worker 由启动它的终端管理，可在该终端按 Ctrl+C 停止。
+
 ## 开发和分发
 
 - [开发第一个扩展](extensions/quickstart.md) 用 Python 编写工具、生成清单并本地安装。
-- [子进程工具协议 v1](extensions/protocol-v1.md) 说明 JSONL 握手、工具调用、取消和输出限制。
+- [子进程工具协议 v1](extensions/protocol-v1.md) 说明 JSONL 握手、工具调用、取消、宿主上下文、进度和会话任务。
 - [发布扩展包](extensions/publishing.md) 说明如何打包到 GitHub Release，供用户按版本安装。
 - [随包示例](../examples/essentials/package.json) 提供可直接安装的工具、Skill、模板和主题。
 

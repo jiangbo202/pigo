@@ -126,7 +126,7 @@ func contextRecords(raw []Record) []Record {
 	}
 	for i, record := range raw {
 		switch record.Kind {
-		case User, Steering, End, BranchSummary:
+		case User, Steering, ExtensionMessage, End, BranchSummary:
 			flush()
 		case Assistant:
 			flush()

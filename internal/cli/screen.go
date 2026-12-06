@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/charmbracelet/bubbles/cursor"
 	"github.com/charmbracelet/bubbles/textarea"
@@ -26,34 +27,40 @@ const statusMinRows = 8
 const inputHistoryLimit = 40
 
 type screen struct {
-	regular      bool
-	ctx          context.Context
-	run          invocation
-	active       *session.Journal
-	model        string
-	stats        screenStats
-	theme        resources.Theme
-	color        bool
-	editor       textarea.Model
-	pager        viewport.Model
-	width        int
-	height       int
-	rows         int
-	log          transcriptLog
-	regularTail  []string
-	sourceMode   bool
-	hideThinking bool
-	copyStatus   string
-	history      []string
-	recall       int
-	draft        string
-	completion   slashCompletion
-	filePaths    []string
-	fileScan     *workspaceFileScan
-	fileDir      string
-	fileEntries  []string
-	pending      *messageQueue
-	followUps    []session.Draft
+	regular               bool
+	ctx                   context.Context
+	run                   invocation
+	active                *session.Journal
+	model                 string
+	stats                 screenStats
+	theme                 resources.Theme
+	color                 bool
+	editor                textarea.Model
+	pager                 viewport.Model
+	width                 int
+	height                int
+	rows                  int
+	log                   transcriptLog
+	regularTail           []string
+	sourceMode            bool
+	hideThinking          bool
+	copyStatus            string
+	extensionStatus       string
+	extensionStatusIDs    []string
+	extensionTaskNotice   extensionTaskNotice
+	suppressExtensionWake bool
+	extensionRunSession   string
+	extensionInbox        *extensionInbox
+	history               []string
+	recall                int
+	draft                 string
+	completion            slashCompletion
+	filePaths             []string
+	fileScan              *workspaceFileScan
+	fileDir               string
+	fileEntries           []string
+	pending               *messageQueue
+	followUps             []session.Draft
 
 	updates            chan tea.Msg
 	result             chan screenResult
@@ -98,6 +105,7 @@ type screenDraft struct {
 	keepExisting bool
 }
 type screenSteered string
+type screenModelRunStarted string
 type screenResult struct {
 	chatGPTAccountID string
 	models           *model.Registry
@@ -185,6 +193,8 @@ func newScreen(ctx context.Context, run invocation, active *session.Journal, the
 		theme: theme, color: color, editor: editor, hideThinking: run.settings.HideThinkingBlock,
 		pager: viewport.New(80, 18), updates: make(chan tea.Msg, 64),
 	}
+	m.extensionStatusIDs = statusExtensions(run.resources)
+	m.resetExtensionTaskNotice()
 	m.log.imageMode = terminalPreviewMode(run.Env)
 	m.stats = run.screenStats(active, m.model)
 	if active != nil {
@@ -206,10 +216,10 @@ func (m *screen) Init() tea.Cmd {
 	if m.regular {
 		text := m.regularTranscript()
 		if strings.TrimSpace(text) != "" {
-			return tea.Batch(m.editor.Focus(), tea.Println(text))
+			return tea.Batch(m.editor.Focus(), tea.Println(text), m.extensionStatusTick())
 		}
 	}
-	return m.editor.Focus()
+	return tea.Batch(m.editor.Focus(), m.extensionStatusTick())
 }
 
 func (m *screen) resize(width, height int) {
@@ -338,6 +348,21 @@ func (m *screen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 func (m *screen) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
+	case extensionStatusTick:
+		m.extensionStatus = ""
+		if sessionID := m.extensionSessionID(); sessionID != "" {
+			m.extensionStatus = readExtensionStatus(m.run.agentDir, sessionID, m.extensionStatusIDs)
+		}
+		return m, tea.Batch(m.refreshExtensionTasks(), m.extensionStatusTick())
+	case extensionTaskDetail:
+		if m.active == nil || m.active.Header.ID != msg.sessionID {
+			return m, nil
+		}
+		m.preferenceNotice(msg.text)
+		if m.regular && m.cancel == nil {
+			return m, tea.Println(m.regularTranscript())
+		}
+		return m, nil
 	case workspaceFileResult:
 		if msg.scan == m.fileScan {
 			m.fileScan = nil
@@ -389,6 +414,9 @@ func (m *screen) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case screenSteered:
 		m.rememberInput(string(msg))
+		return m, m.nextUpdate
+	case screenModelRunStarted:
+		m.extensionRunSession = string(msg)
 		return m, m.nextUpdate
 	case screenDraft:
 		if !msg.keepExisting || (strings.TrimSpace(m.editor.Value()) == "" && len(m.images) == 0) {
@@ -447,6 +475,13 @@ func (m *screen) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		result := <-m.result
 		m.active, m.model, m.run.modelOverride = result.journal, result.model, result.modelOverride
+		m.extensionInbox, m.extensionRunSession = nil, ""
+		if m.active == nil || m.extensionTaskNotice.sessionID != m.active.Header.ID {
+			m.resetExtensionTaskNotice()
+			if !m.canceling {
+				m.suppressExtensionWake = false
+			}
+		}
 		m.sessionName = ""
 		if m.active != nil {
 			m.sessionName = m.active.Name()
@@ -625,6 +660,7 @@ func (m *screen) updateEditor(msg tea.Msg) tea.Cmd {
 }
 
 func (m *screen) stopTask() {
+	m.suppressExtensionWake = true
 	m.canceling = true
 	m.review = nil
 	m.cancel()
@@ -668,6 +704,10 @@ func (m *screen) submit() tea.Cmd {
 	if line == "/queue" && len(m.images) == 0 && !m.readingClipboard {
 		m.resetEditor()
 		return m.openQueue()
+	}
+	if line == extensionPanelCommand && len(m.images) == 0 && !m.readingClipboard {
+		m.resetEditor()
+		return m.openExtensionTasks()
 	}
 	if line == "/image" && len(m.images) == 0 && !m.readingClipboard {
 		m.resetEditor()
@@ -713,12 +753,16 @@ func (m *screen) submit() tea.Cmd {
 	}
 	m.resetEditor()
 	m.echoInput(line, private)
+	if !strings.HasPrefix(line, "/") && !strings.HasPrefix(line, "!") {
+		m.suppressExtensionWake = false
+	}
 	return m.start(func(r *invocation, active **session.Journal) (task, bool) {
 		return r.interactiveCommand(active, line)
 	}, private)
 }
 
 func (m *screen) sendDraft(draft session.Draft) tea.Cmd {
+	m.suppressExtensionWake = false
 	if draft.Text != "" {
 		m.rememberInput(draft.Text)
 	}
@@ -768,6 +812,10 @@ func (m *screen) start(dispatch func(*invocation, **session.Journal) (task, bool
 	run, journal := m.run, m.active
 	m.pending = &messageQueue{}
 	run.pending = m.pending
+	if len(m.extensionStatusIDs) != 0 {
+		m.extensionInbox = &extensionInbox{}
+		run.extensionInbox = m.extensionInbox
+	}
 	programCtx, updates := m.ctx, m.updates
 	send := func(msg tea.Msg) {
 		select {
@@ -790,13 +838,14 @@ func (m *screen) start(dispatch func(*invocation, **session.Journal) (task, bool
 	}
 	run.view = &transcript{
 		out: screenWriter{send: sendOutput, styled: true}, reply: screenWriter{send: sendOutput, markdown: true},
-		user:      screenWriter{send: sendOutput, panel: userPanel},
-		thinking:  screenWriter{send: sendOutput, thinking: true},
-		help:      func(text string) { sendOutput(screenOutput{text: text, help: true}) },
-		onImage:   func(block model.Block) { sendOutput(imageOutput(block)) },
-		onSteered: func(text string) { send(screenSteered(text)) },
-		command:   func(panel transcriptPanel) screenWriter { return screenWriter{panel: panel, send: sendOutput} },
-		theme:     m.theme, color: m.color,
+		user:         screenWriter{send: sendOutput, panel: userPanel},
+		thinking:     screenWriter{send: sendOutput, thinking: true},
+		help:         func(text string) { sendOutput(screenOutput{text: text, help: true}) },
+		onImage:      func(block model.Block) { sendOutput(imageOutput(block)) },
+		onSteered:    func(text string) { send(screenSteered(text)) },
+		onRunStarted: func(sessionID string) { send(screenModelRunStarted(sessionID)) },
+		command:      func(panel transcriptPanel) screenWriter { return screenWriter{panel: panel, send: sendOutput} },
+		theme:        m.theme, color: m.color,
 	}
 	go func() {
 		work, quit := dispatch(&run, &journal)
@@ -937,6 +986,10 @@ func (m *screen) editorStatus(width int) string {
 		}
 	case m.copyStatus != "":
 		status = m.style(m.copyStatus, m.theme.Prompt)
+	case time.Now().Before(m.extensionTaskNotice.expires):
+		status = m.style(m.extensionTaskNotice.text, m.theme.Status) + "  ·  " + status
+	case m.extensionStatus != "":
+		status = m.style(m.extensionStatus, m.theme.Status) + "  ·  " + status
 	}
 	return status
 }

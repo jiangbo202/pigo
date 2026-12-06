@@ -146,3 +146,85 @@ func TestExtensionReturnsImagesAndDetails(t *testing.T) {
 		t.Fatalf("unexpected extension result status=%s output=%q images=%d details=%s", out.Status, out.Output, len(out.Images), out.Details)
 	}
 }
+
+func TestExtensionHostContextOptIn(t *testing.T) {
+	for _, optedIn := range []bool{false, true} {
+		t.Run(fmt.Sprintf("opt_in_%t", optedIn), func(t *testing.T) {
+			script := `case "$line" in
+  *'"host":{"workspace":"/workspace","model":"fake/model","session_id":"session-1","capabilities":["tool_progress","child_session_rpc"]}'*) value=present ;;
+  *) value=absent ;;
+esac
+printf '{"id":2,"result":{"status":"ok","output":"%s"}}\n' "$value"`
+			item := extensionFixture(t, 1, handshake, script)
+			e, err := Load(item)
+			if err != nil {
+				t.Fatal(err)
+			}
+			e.HostContext = optedIn
+			ctx := WithHostContext(t.Context(), HostContext{Workspace: "/workspace", Model: "fake/model", SessionID: "session-1"})
+			result := e.call(ctx, "listen", json.RawMessage(`{"text":"ping"}`))
+			want := "absent"
+			if optedIn {
+				want = "present"
+			}
+			if result.Status != model.ToolOK || result.Output != want {
+				t.Fatalf("output=%+v want=%q", result, want)
+			}
+		})
+	}
+}
+
+func TestExtensionProgressIsBoundToToolCall(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		host bool
+		id   int
+		ok   bool
+	}{
+		{"supported", true, 2, true},
+		{"wrong call", true, 1, false},
+		{"unnegotiated", false, 2, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			script := fmt.Sprintf(`printf '%%s\n' '{"method":"tool/progress","params":{"request_id":%d,"text":"working"}}' '{"id":2,"result":{"status":"ok","output":"done"}}'`, test.id)
+			e, err := Load(extensionFixture(t, 1, handshake, script))
+			if err != nil {
+				t.Fatal(err)
+			}
+			e.HostContext = test.host
+			ctx := WithHostContext(t.Context(), HostContext{SessionID: "parent"})
+			var updates []string
+			ctx = tools.WithProgress(ctx, func(_ context.Context, text string) error {
+				updates = append(updates, text)
+				return nil
+			})
+			out := e.call(ctx, "listen", json.RawMessage(`{"text":"test"}`))
+			if test.ok {
+				if out.Status != model.ToolOK || out.Output != "done" || len(updates) != 1 || updates[0] != "working" {
+					t.Fatalf("out=%+v updates=%v", out, updates)
+				}
+			} else if out.Status != model.ToolFailed || len(updates) != 0 {
+				t.Fatalf("unexpected progress: out=%+v updates=%v", out, updates)
+			}
+		})
+	}
+}
+
+func TestExtensionTaskInspectionRequiresActivation(t *testing.T) {
+	script := `case "$line" in
+  *'"method":"task/inspect","params":{"session_id":"parent","task_id":"TASK1"}'*) printf '%s\n' '{"id":2,"result":{"text":"finished"}}' ;;
+  *) exit 1 ;;
+esac`
+	e, err := Load(extensionFixture(t, 1, handshake, script))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.TaskInspector = true
+	if _, err := e.InspectTask(t.Context(), "parent", "TASK1"); err == nil {
+		t.Fatal("inactive extension was allowed to inspect a task")
+	}
+	e.Item.AutoStart = true
+	if detail, err := e.InspectTask(t.Context(), "parent", "TASK1"); err != nil || detail != "finished" {
+		t.Fatalf("inspection = %q, %v", detail, err)
+	}
+}

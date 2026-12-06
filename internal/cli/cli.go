@@ -16,6 +16,7 @@ import (
 
 	"github.com/jiangbo202/pigo/internal/agent"
 	"github.com/jiangbo202/pigo/internal/config"
+	"github.com/jiangbo202/pigo/internal/extensions"
 	"github.com/jiangbo202/pigo/internal/model"
 	"github.com/jiangbo202/pigo/internal/model/chatgpt"
 	"github.com/jiangbo202/pigo/internal/resources"
@@ -73,6 +74,7 @@ func (a App) bindCommand(flags *pflag.FlagSet, agentDir, sessionDir *string, pac
 	allowWrite := flags.Bool("allow-write", false, "allow targeted edits and new files")
 	allowOverwrite := flags.Bool("allow-overwrite", false, "allow replacing entire files with --allow-write")
 	allowBash := flags.Bool("allow-bash", true, "allow model-requested Bash commands without routine confirmation")
+	readOnly := flags.Bool("read-only", false, "restrict model tools to read permissions")
 	var sf sessionFlags
 	sf.register(flags)
 	var rf resourceFlags
@@ -157,7 +159,7 @@ func (a App) bindCommand(flags *pflag.FlagSet, agentDir, sessionDir *string, pac
 			}
 			return exitOK
 		}
-		r := invocation{App: a, workspace: workspace, agentDir: agentDir, store: store, sf: sf, rf: rf, mode: *mode, report: report}
+		r := invocation{App: a, workspace: workspace, agentDir: agentDir, store: store, sf: sf, rf: rf, mode: *mode, report: report, readOnly: *readOnly}
 		if report != nil {
 			r.observer = report.observe
 		}
@@ -298,6 +300,7 @@ type invocation struct {
 	store            session.Store
 	sf               sessionFlags
 	mode             string
+	readOnly         bool
 	modelOverride    string
 	thinkingOverride model.Thinking
 	fastOverride     *bool
@@ -310,6 +313,7 @@ type invocation struct {
 	restoreHistory   func(*session.Journal)
 	restoreDraft     func(draft session.Draft, keepExisting bool)
 	pending          *messageQueue
+	extensionInbox   *extensionInbox
 	contextModel     string
 	contextOverhead  int
 	chatGPTAccountID string
@@ -346,6 +350,10 @@ func (r *invocation) runPromptWithAttachments(ctx context.Context, active **sess
 }
 
 func (r *invocation) executePrompt(ctx context.Context, active **session.Journal, prompt string, compact bool, approve approval, images []model.Block) *RunError {
+	return r.executePromptInput(ctx, active, prompt, compact, approve, images, nil)
+}
+
+func (r *invocation) executePromptInput(ctx context.Context, active **session.Journal, prompt string, compact bool, approve approval, images []model.Block, extensionMessages []extensionMessage) *RunError {
 	a, sf, cwd := r.App, r.sf, r.workspace.CWD
 	journal := *active
 	modelName := r.effectiveModel(journal)
@@ -356,9 +364,12 @@ func (r *invocation) executePrompt(ctx context.Context, active **session.Journal
 		}
 		return newRunError(exitUsage, err)
 	}
-	blocks, err := promptAttachments(cwd, prompt, selection.Model.SupportsImages, images)
-	if err != nil {
-		return newRunError(exitUsage, err)
+	var blocks []model.Block
+	if len(extensionMessages) == 0 {
+		blocks, err = promptAttachments(cwd, prompt, selection.Model.SupportsImages, images)
+		if err != nil {
+			return newRunError(exitUsage, err)
+		}
 	}
 	thinking, fast := r.modelOptions(journal, modelName, selection.Model)
 	credentials, err := config.LoadCredentials(r.agentDir)
@@ -413,7 +424,11 @@ func (r *invocation) executePrompt(ctx context.Context, active **session.Journal
 	var toolSet []model.Tool
 	var skillContext string
 	if selection.Model.SupportsTools {
-		registry, err = tools.Open(cwd, tools.Policy{Write: r.settings.Write || approve != nil, Overwrite: r.settings.Overwrite || approve != nil, Shell: r.settings.Bash || approve != nil})
+		policy := tools.Policy{Write: r.settings.Write || approve != nil, Overwrite: r.settings.Overwrite || approve != nil, Shell: r.settings.Bash || approve != nil}
+		if r.readOnly {
+			policy = tools.Policy{}
+		}
+		registry, err = tools.Open(cwd, policy)
 		if err != nil {
 			return newRunError(exitRun, errors.New("cannot open the working directory"))
 		}
@@ -423,7 +438,7 @@ func (r *invocation) executePrompt(ctx context.Context, active **session.Journal
 			return failRun(err)
 		}
 		toolSet = registry.Definitions()
-	} else if r.settings.Write || (r.settings.Bash && r.settings.Sources["permissions.bash"] != "") {
+	} else if !r.readOnly && (r.settings.Write || (r.settings.Bash && r.settings.Sources["permissions.bash"] != "")) {
 		return newRunError(exitUsage, errors.New("selected model does not support tool calls"))
 	}
 	var names []string
@@ -626,7 +641,15 @@ func (r *invocation) executePrompt(ctx context.Context, active **session.Journal
 			return nil
 		}
 	}
-	if err := service.BeginBlocks(blocks, cwd); err != nil {
+	if len(extensionMessages) != 0 {
+		started, err := r.deliverExtensionMessages(service, extensionMessages, true)
+		if err != nil {
+			return failRun(err)
+		}
+		if !started {
+			return nil
+		}
+	} else if err := service.BeginBlocks(blocks, cwd); err != nil {
 		return failRun(err)
 	}
 	if r.view != nil && r.view.onImage != nil {
@@ -645,6 +668,12 @@ func (r *invocation) executePrompt(ctx context.Context, active **session.Journal
 		PendingSteering: r.pendingSteering(),
 		Observe:         observe,
 	}
+	if r.extensionInbox != nil {
+		r.extensionInbox.bind(journal.Header.ID, journal.ExtensionMessageIDs())
+		runner.PollExtensionInputs = r.extensionInbox.take
+		runner.PendingExtensionInputs = r.extensionInbox.pending
+	}
+	ctx = extensions.WithHostContext(ctx, extensions.HostContext{Workspace: cwd, Model: modelName, SessionID: journal.Header.ID, AgentDir: r.agentDir})
 	result, err := lifecycle.Run(withBashSession(ctx, journal, modelName, selection.Model.ID, thinking), runner, request, promptText)
 	if err != nil {
 		if r.view != nil {

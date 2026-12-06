@@ -9,10 +9,12 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
 
 	"github.com/jiangbo202/pigo/internal/model"
 	"github.com/jiangbo202/pigo/internal/resources"
@@ -29,9 +31,45 @@ type Manifest struct {
 	Version              string                `json:"version"`
 	ProtocolMin          int                   `json:"protocolMin"`
 	ProtocolMax          int                   `json:"protocolMax"`
+	HostContext          bool                  `json:"hostContext,omitempty"`
+	TaskInspector        bool                  `json:"taskInspector,omitempty"`
+	TaskMessages         bool                  `json:"taskMessages,omitempty"`
 	Entry                string                `json:"entry"`
 	Tools                []tools.ExtensionTool `json:"tools"`
 	BashApprovalPatterns []string              `json:"bashApprovalPatterns,omitempty"`
+}
+
+// HostContext identifies the dispatching session. It does not contain credentials
+// or the conversation. Extensions must opt in via their manifest.
+type HostContext struct {
+	Workspace    string   `json:"workspace"`
+	Model        string   `json:"model"`
+	SessionID    string   `json:"session_id"`
+	StatusPath   string   `json:"status_path,omitempty"`
+	TaskPath     string   `json:"task_path,omitempty"`
+	Capabilities []string `json:"capabilities,omitempty"`
+	AgentDir     string   `json:"-"`
+}
+
+type hostContextKey struct{}
+
+func StatusPath(agentDir, extensionID, sessionID string) string {
+	if agentDir == "" || !resources.Name.MatchString(extensionID) || !resources.Name.MatchString(sessionID) {
+		return ""
+	}
+	return filepath.Join(agentDir, "extension-status", extensionID, sessionID+".json")
+}
+
+func TaskPath(agentDir, extensionID, sessionID string) string {
+	path := StatusPath(agentDir, extensionID, sessionID)
+	if path == "" {
+		return ""
+	}
+	return strings.TrimSuffix(path, ".json") + ".tasks.json"
+}
+
+func WithHostContext(ctx context.Context, value HostContext) context.Context {
+	return context.WithValue(ctx, hostContextKey{}, value)
 }
 
 type Extension struct {
@@ -52,6 +90,9 @@ func Load(item resources.Item) (Extension, error) {
 	}
 	if m.ProtocolMin > Version || m.ProtocolMax < Version || m.ProtocolMin < 1 {
 		return Extension{}, errors.New("extension host protocol version is incompatible")
+	}
+	if (m.TaskInspector || m.TaskMessages) && (!m.HostContext || m.BashApprovalPatterns != nil) {
+		return Extension{}, errors.New("session tasks require an executable extension with host context")
 	}
 	if m.BashApprovalPatterns != nil {
 		if len(m.BashApprovalPatterns) == 0 || len(m.BashApprovalPatterns) > 32 || len(m.Tools) != 0 || m.Entry != "" {
@@ -96,6 +137,35 @@ func (e Extension) Probe(ctx context.Context) error {
 	return nil
 }
 
+// InspectTask requests read-only detail for a task in the active session.
+func (e Extension) InspectTask(ctx context.Context, sessionID, taskID string) (string, error) {
+	if !e.TaskInspector || !e.Item.AutoStart || !resources.Name.MatchString(sessionID) || !resources.Name.MatchString(taskID) {
+		return "", errors.New("extension task details unavailable")
+	}
+	ctx, stop := context.WithTimeout(ctx, 3*time.Second)
+	defer stop()
+	conn, err := e.start(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer conn.close()
+	if err := conn.handshake(ctx, e.ID); err != nil {
+		return "", err
+	}
+	var result struct {
+		Text string `json:"text"`
+	}
+	params := map[string]string{"session_id": sessionID, "task_id": taskID}
+	if err := conn.rpc(ctx, request{ID: 2, Method: "task/inspect", Params: params}, &result); err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(result.Text) == "" || len(result.Text) > 16<<10 {
+		return "", errors.New("extension returned invalid task details")
+	}
+	conn.shutdown()
+	return result.Text, nil
+}
+
 func (e Extension) Register(r *tools.Registry) error {
 	if len(e.bashApprovalPatterns) != 0 {
 		r.AddBashApprovalPatterns(e.bashApprovalPatterns)
@@ -122,6 +192,8 @@ type request struct {
 
 type response struct {
 	ID     int             `json:"id"`
+	Method string          `json:"method"`
+	Params json.RawMessage `json:"params"`
 	Result json.RawMessage `json:"result"`
 	Error  *struct {
 		Code string `json:"code"`
@@ -178,7 +250,7 @@ func (e Extension) start(ctx context.Context) (*process, error) {
 		scanner.Buffer(make([]byte, 4096), maxFrame)
 		for scanner.Scan() {
 			var item response
-			if json.Unmarshal(scanner.Bytes(), &item) != nil || item.ID <= 0 {
+			if json.Unmarshal(scanner.Bytes(), &item) != nil || item.ID < 0 || (item.ID == 0 && item.Method == "") {
 				return
 			}
 			select {
@@ -206,21 +278,43 @@ func (p *process) send(ctx context.Context, req request) error {
 }
 
 func (p *process) rpc(ctx context.Context, req request, dst any) error {
+	return p.rpcWithProgress(ctx, req, dst, false)
+}
+
+func (p *process) rpcWithProgress(ctx context.Context, req request, dst any, progress bool) error {
 	if err := p.send(ctx, req); err != nil {
 		return err
 	}
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case item, ok := <-p.lines:
-		if !ok {
-			return errors.New("extension exited or sent an invalid response")
-		}
-		if item.ID != req.ID || item.Error != nil || len(item.Result) == 0 || json.Unmarshal(item.Result, dst) != nil {
-			return errors.New("extension returned a mismatched or failed response")
+	updates := 0
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case item, ok := <-p.lines:
+			if !ok {
+				return errors.New("extension exited or sent an invalid response")
+			}
+			if item.ID == 0 && progress && item.Method == "tool/progress" {
+				updates++
+				var update struct {
+					RequestID int    `json:"request_id"`
+					Text      string `json:"text"`
+				}
+				if updates > 64 || json.Unmarshal(item.Params, &update) != nil || update.RequestID != req.ID ||
+					len(update.Text) > 512 || strings.TrimSpace(update.Text) == "" || strings.ContainsFunc(update.Text, unicode.IsControl) {
+					return errors.New("extension returned invalid tool progress")
+				}
+				if err := tools.ReportProgress(ctx, update.Text); err != nil {
+					return err
+				}
+				continue
+			}
+			if item.ID != req.ID || item.Method != "" || item.Error != nil || len(item.Result) == 0 || json.Unmarshal(item.Result, dst) != nil {
+				return errors.New("extension returned a mismatched or failed response")
+			}
+			return nil
 		}
 	}
-	return nil
 }
 
 func (p *process) handshake(ctx context.Context, id string) error {
@@ -288,8 +382,22 @@ func (e Extension) call(ctx context.Context, name string, args json.RawMessage) 
 	params := struct {
 		Name      string          `json:"name"`
 		Arguments json.RawMessage `json:"arguments"`
-	}{name, args}
-	if err := p.rpc(ctx, request{ID: 2, Method: "tool/call", Params: params}, &out); err != nil {
+		Host      *HostContext    `json:"host,omitempty"`
+	}{Name: name, Arguments: args}
+	if e.HostContext {
+		if host, ok := ctx.Value(hostContextKey{}).(HostContext); ok {
+			host.Capabilities = []string{"tool_progress", "child_session_rpc"}
+			if e.Item.AutoStart {
+				host.StatusPath = StatusPath(host.AgentDir, e.ID, host.SessionID)
+				host.TaskPath = TaskPath(host.AgentDir, e.ID, host.SessionID)
+				if e.TaskMessages {
+					host.Capabilities = append(host.Capabilities, "task_messages", "task_steering")
+				}
+			}
+			params.Host = &host
+		}
+	}
+	if err := p.rpcWithProgress(ctx, request{ID: 2, Method: "tool/call", Params: params}, &out, params.Host != nil); err != nil {
 		if ctx.Err() != nil {
 			notify, stop := context.WithTimeout(context.Background(), 100*time.Millisecond)
 			_ = p.send(notify, request{Method: "cancel", Params: map[string]int{"request_id": 2}})

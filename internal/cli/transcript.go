@@ -21,6 +21,7 @@ type transcript struct {
 	thinking      io.Writer
 	help          func(string)
 	onSteered     func(string)
+	onRunStarted  func(string)
 	onImage       func(model.Block)
 	user          io.Writer
 	command       func(transcriptPanel) screenWriter
@@ -117,6 +118,9 @@ func (v *transcript) event(e agent.Event, secrets []string) error {
 	defer v.mu.Unlock()
 	switch e.Type {
 	case agent.RunStarted:
+		if v.onRunStarted != nil {
+			v.onRunStarted(e.SessionID)
+		}
 		v.sawText = false
 		v.shown = make(map[string]bool)
 		fmt.Fprintln(v.out)
@@ -130,6 +134,13 @@ func (v *transcript) event(e agent.Event, secrets []string) error {
 				if v.onSteered != nil {
 					v.onSteered(value)
 				}
+			}
+		}
+	case agent.ExtensionReceived:
+		v.endText()
+		if e.Message != nil {
+			for _, block := range e.Message.Blocks {
+				fmt.Fprintln(v.out, terminalText(redact(block.Value, secrets)))
 			}
 		}
 	case agent.TurnStarted:
@@ -150,6 +161,10 @@ func (v *transcript) event(e agent.Event, secrets []string) error {
 		if e.Text != "" && !v.shown[e.ToolCallID] {
 			fmt.Fprintln(v.out, v.style(terminalText(e.ToolName), v.theme.Status))
 			v.toolPreview(e.ToolName, redact(e.Text, secrets))
+		}
+	case agent.ToolProgress:
+		if v.command != nil {
+			fmt.Fprintln(v.command(commandPanel), terminalText(redact(e.Text, secrets)))
 		}
 	case agent.ToolFinished:
 		v.endText()
@@ -243,6 +258,10 @@ func shellPanel(status model.ToolStatus) transcriptPanel {
 
 func (v *transcript) savedRecord(record session.Record) {
 	switch record.Kind {
+	case session.ExtensionMessage:
+		for _, block := range record.Message.Blocks {
+			fmt.Fprintln(v.out, terminalText(block.Value))
+		}
 	case session.BranchSummary:
 		fmt.Fprintln(v.out, "Branch summary")
 		_ = v.text(record.Value)

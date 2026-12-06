@@ -22,9 +22,14 @@ The Pigo CLI allows model-requested Bash commands by default. In interactive mod
 
 ## Extensions
 
-Pigo's extension packages are released separately. **Web Access** adds web search, and **Project Checks** provides a project-checking skill and report template. [pigo-extensions repository](https://github.com/jiangbo202/pigo-extensions)
+Like Pi, Pigo distinguishes **packages** from **extensions**.
 
-Use `pigo package install` to install a local package directory or a GitHub Release. Installation activates the package by default. Tool authors can use Go, Python, or another language and communicate over **stdio JSONL v1**. [Install and develop extensions (Chinese)](extensions.md)
+- A **package** is the unit of installation and distribution, defined by `package.json`. It can contain extensions, skills, prompt templates, or themes. Use `pigo package install` to install a local package directory or a GitHub Release. Installation activates the package by default.
+- An **extension** is a runtime component that Pigo loads, defined by `extension.json`. Pi loads TypeScript or JavaScript extensions in-process and supports lifecycle hooks, custom commands, and UI. Pigo's executable tool extensions run as subprocesses that communicate with Pigo over **stdio JSONL v1** and can be written in Go, Python, or another language.
+
+**Web Access** is a package that contains an extension exposing the `web-access__search` tool to the model. **Project Checks** is a package that provides a project-checking skill and report template. Both are published from a separate repository. [pigo-extensions repository](https://github.com/jiangbo202/pigo-extensions) · [Install and develop extensions (Chinese)](extensions.md)
+
+**Subagents** is an optional package for read-only delegation and background workflows. Pigo's chat, built-in tools, sessions, and other extensions work independently of it. [Subagents setup](https://github.com/jiangbo202/pigo-extensions/tree/main/subagents)
 
 ## Documentation
 

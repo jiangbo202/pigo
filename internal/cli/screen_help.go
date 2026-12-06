@@ -21,6 +21,7 @@ func (r invocation) screenHelp(active *session.Journal) string {
 		"/import PATH\tImport Pigo or Pi v3 JSONL",
 		"/editor\tEdit the draft in VISUAL or EDITOR",
 		"/queue\tInspect pending messages",
+		extensionPanelCommand + "\tInspect tasks from installed extensions",
 		"/fork\tFork from an earlier prompt",
 		"/clone\tCopy the current branch",
 		"/compact\tSummarize older conversation history",

@@ -297,23 +297,25 @@ func (r invocation) approval(ask approval, registry *tools.Registry) approval {
 }
 
 type jsonEvent struct {
-	Version     int                   `json:"version"`
-	Type        agent.EventType       `json:"type"`
-	Seq         int                   `json:"seq"`
-	SessionID   string                `json:"session_id"`
-	RunID       string                `json:"run_id"`
-	TurnID      string                `json:"turn_id,omitempty"`
-	CallID      string                `json:"tool_call_id,omitempty"`
-	Status      agent.RunStatus       `json:"status,omitempty"`
-	Category    string                `json:"error_category,omitempty"`
-	ElapsedMS   *int64                `json:"elapsed_ms,omitempty"`
-	Text        string                `json:"text,omitempty"`
-	Usage       *jsonUsage            `json:"usage,omitempty"`
-	Tool        *jsonTool             `json:"tool,omitempty"`
-	ToolResults []jsonTool            `json:"tool_results,omitempty"`
-	ToolNames   []string              `json:"tool_names,omitempty"`
-	Retry       *jsonRetry            `json:"retry,omitempty"`
-	Compaction  *agent.CompactionInfo `json:"compaction,omitempty"`
+	Version            int                   `json:"version"`
+	Type               agent.EventType       `json:"type"`
+	Seq                int                   `json:"seq"`
+	SessionID          string                `json:"session_id"`
+	RunID              string                `json:"run_id"`
+	TurnID             string                `json:"turn_id,omitempty"`
+	CallID             string                `json:"tool_call_id,omitempty"`
+	ToolName           string                `json:"tool_name,omitempty"`
+	ExtensionMessageID string                `json:"extension_message_id,omitempty"`
+	Status             agent.RunStatus       `json:"status,omitempty"`
+	Category           string                `json:"error_category,omitempty"`
+	ElapsedMS          *int64                `json:"elapsed_ms,omitempty"`
+	Text               string                `json:"text,omitempty"`
+	Usage              *jsonUsage            `json:"usage,omitempty"`
+	Tool               *jsonTool             `json:"tool,omitempty"`
+	ToolResults        []jsonTool            `json:"tool_results,omitempty"`
+	ToolNames          []string              `json:"tool_names,omitempty"`
+	Retry              *jsonRetry            `json:"retry,omitempty"`
+	Compaction         *agent.CompactionInfo `json:"compaction,omitempty"`
 }
 
 type jsonRetry struct {
@@ -352,8 +354,14 @@ func eventRecord(e agent.Event, secrets []string, elapsed time.Duration) jsonEve
 	wire := jsonEvent{
 		Version: 1, Type: e.Type, Seq: e.Seq, SessionID: e.SessionID, RunID: e.RunID, TurnID: e.TurnID, CallID: clean(e.ToolCallID), Status: e.Status,
 	}
-	if e.Type == agent.TextDelta {
+	if e.Type == agent.TextDelta || e.Type == agent.ToolProgress {
 		wire.Text = clean(e.Text)
+	}
+	if e.Type == agent.ToolProgress {
+		wire.ToolName = clean(e.ToolName)
+	}
+	if e.Type == agent.ExtensionReceived {
+		wire.ExtensionMessageID = clean(e.ExtensionMessageID)
 	}
 	if e.Type == agent.RunFinished {
 		ms := elapsed.Milliseconds()

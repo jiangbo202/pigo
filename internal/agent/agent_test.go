@@ -35,6 +35,68 @@ func answer(text string) model.Result {
 	return model.Result{Stop: model.StopCompleted, Message: model.Message{Role: model.Assistant, Blocks: []model.Block{{Value: text}}}}
 }
 
+func TestExtensionSteeringFollowsCommittedToolBatch(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "example"), []byte("evidence"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	registry, err := tools.Open(dir, tools.Policy{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer registry.Close()
+
+	var queued []ExtensionInput
+	var finished int
+	delivered := false
+	first := true
+	runner := Runner{
+		Tools: registry, Limits: Limits{Turns: 3, Calls: 4, OutputBytes: 64 << 10},
+		Model: fakeModel(func(_ context.Context, req model.Request, _ func(string) error) (model.Result, error) {
+			if first {
+				first = false
+				return calls(call("a", "read", `{"path":"example"}`), call("b", "read", `{"path":"example"}`)), nil
+			}
+			last := req.Messages[len(req.Messages)-1]
+			if !delivered || len(req.Messages) != 5 || last.Role != model.User || last.Blocks[0].Value != "Child finished" {
+				t.Fatalf("extension message missing from next request: %+v", req.Messages)
+			}
+			return answer("Acknowledged"), nil
+		}),
+		PollExtensionInputs: func() []ExtensionInput {
+			items := queued
+			queued = nil
+			return items
+		},
+		PendingExtensionInputs: func() bool { return len(queued) != 0 },
+		Observe: func(_ context.Context, event Event) error {
+			switch event.Type {
+			case ToolFinished:
+				if event.Outcome.Status != model.ToolOK {
+					t.Fatalf("tool was interrupted by an extension message: %+v", event.Outcome)
+				}
+				finished++
+				if finished == 1 {
+					queued = []ExtensionInput{{ID: "sample/task1", Text: "Child finished"}}
+				}
+			case ExtensionReceived:
+				if finished != 2 || delivered || event.ExtensionMessageID != "sample/task1" {
+					t.Fatalf("unexpected extension delivery: %+v", event)
+				}
+				delivered = true
+			}
+			return nil
+		},
+	}
+	msg := model.Message{Role: model.User, Blocks: []model.Block{{Value: "Read both files"}}}
+	if _, err := runner.Run(t.Context(), "fixture-session", model.Request{Tools: registry.Definitions(), Messages: []model.Message{msg}}); err != nil {
+		t.Fatal(err)
+	}
+	if !delivered {
+		t.Fatal("extension message was never delivered")
+	}
+}
+
 func startRun(t *testing.T, ctx context.Context, root string, policy tools.Policy, f fakeModel,
 	observe Observer,
 ) (model.Result, []Event, error) {

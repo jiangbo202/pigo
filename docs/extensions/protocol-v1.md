@@ -30,3 +30,45 @@ Pigo 先处理通过 `--allow-extension` 显式指定的扩展，再处理自动
 工具结果可带 `images` 和 `details`。每张图片通过 `media_type`（`image/png` 或 `image/jpeg`）和 Base64 编码的 `data` 返回。单次结果最多 4 张图片，解码后合计最多 1 MiB。`details` 接受最多 64 KiB 的 JSON 值，供会话记录和事件消费者使用。需要让模型读取的信息放在 `output` 中。
 
 单条响应帧最多 2 MiB。工具输出超过 16 KiB 时，Pigo 会截断文本并标记为已截断。
+
+## 可选的宿主上下文
+
+可执行扩展在清单中设置 `"hostContext": true` 后，兼容宿主会在模型发起的 `tool/call` 参数中附加 `host` 对象，包含 `workspace`（当前工作目录）、`model`（当前供应商和模型）及 `session_id`（当前会话 ID）。对于已授权并自动加载的包，宿主还可提供 `status_path`。宿主不会在该对象中传递凭据或会话内容。扩展应兼容旧版宿主省略 `host` 的情况。
+
+扩展可在 `status_path` 原子写入包含 `queued`、`running` 和 `finished` 三个非负整数的 JSON 摘要。终端在对应会话中轮询并显示计数。该文件仅供显示。
+
+### 工具进度
+
+当 `host.capabilities` 包含 `tool_progress`，扩展可在进行中的工具调用返回最终响应前，向 stdout 发送不带 `id` 的 JSONL 通知。
+
+```json
+{"method":"tool/progress","params":{"request_id":2,"text":"Running reviewer"}}
+```
+
+`request_id` 必须等于当前调用 ID。每次调用最多 64 条，每条文本最多 512 字节，使用无控制字符的单行文本。通知进入终端及 JSON、RPC 和 Go SDK 的 `tool_progress` 事件流，宿主为事件绑定会话、运行、工具与调用 ID。模型仍从最终工具结果取得输出。没有声明该能力的宿主只接收最终结果。
+
+### 后台任务面板
+
+对已授权并自动加载的扩展，`host.task_path` 提供一个单独的会话任务快照路径。扩展可原子写入最多 32 KiB、100 行任务记录的 JSON 数组。每条记录提供 `id`、`state`，以及可选的 `label` 和 `completed_at_ms`。ID 和状态使用与资源名相同的格式，标签最多 128 字节。完成时间使用 Unix 毫秒。
+
+```json
+[{"id":"task-1","state":"running","label":"Review project"}]
+```
+
+Pigo 的 `/extension-tasks` 面板展示当前会话的任务并更新状态。当前会话打开后完成的任务可在终端状态栏显示提示。扩展声明完成消息能力后，还可以通过快照请求向会话投递消息。
+
+清单再声明 `"taskInspector": true` 后，用户可在面板中按 Enter 查看详情。宿主通过独立的 JSONL 请求发送 `task/inspect`，参数是 `session_id` 和 `task_id`。扩展应核对任务属于该会话并返回 `result.text`，上限 16 KiB。仅已授权且自动加载的扩展可收到请求。查看详情由用户发起，采用纯文本展示。
+
+### 完成消息
+
+支持完成消息的宿主会向声明 `"taskMessages": true` 的已授权自动加载扩展公布 `task_messages` 能力。完成的任务可在快照中同时提供 `completed_at_ms` 和 `delivery`。
+
+| 投递方式 | 交互宿主行为 |
+| --- | --- |
+| `append` | 空闲后追加到会话，供后续提示使用。 |
+| `follow_up` | 等当前运行结束后，追加消息并启动一轮跟进。空闲时可直接启动。 |
+| `steer` | 宿主公布 `task_steering` 时可用。运行中在当前工具批次完成后投递到同一次运行的下一轮推理。空闲时可直接启动。 |
+
+Pigo 使用扩展 ID、任务 ID 和状态生成消息，并在原会话中持久化去重。扩展可提供最多 512 字节的 `completion` 文本，附在该消息中。运行中的投递产生 `extension_received` 事件，可通过 `extension_message_id` 关联任务。取消运行后到下次主动发送提示前，完成消息只追加。单次输出和非交互 RPC 会话继续使用调用方主动查询。
+
+`host.capabilities` 中的 `child_session_rpc` 表示可以通过 Pigo 的 `--mode rpc` 运行独立子会话。扩展可以复用宿主的初始化、提示与运行事件，也可以用会话目录与会话 ID 恢复已有的子会话。`--read-only` 在工具注册与分派时限制模型工具权限，RPC 客户端无法通过确认流程授予额外权限。
