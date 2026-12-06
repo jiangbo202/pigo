@@ -14,6 +14,7 @@ import tempfile
 import threading
 
 from verify_candidate import check, config, no_go_env, runtime_target, unpack, verify_archives
+from verify_reliability import run_reliability
 
 DEEPSEEK_MODELS = ("deepseek/deepseek-flash", "deepseek-messages/deepseek-flash")
 REPAIR_PROMPT = (
@@ -151,6 +152,7 @@ def main():
         bundle = unpack(opts.dist / names[0], directory)
         build = json.loads((bundle / "BUILDINFO.json").read_text())
         binary, fixture = bundle / "pigo", bundle / "testdata" / "repair"
+        run_reliability(binary)
         agent = directory / "agent"
         env = no_go_env(directory, key)
         rows = []
@@ -170,7 +172,7 @@ def main():
                 server.shutdown()
                 thread.join()
         report = {"schema_version": 1, "candidate": build["version"], "commit": build["commit"],
-                  "platform": list(runtime_target()), "fixture": "repair/Total", "trials": rows,
+                  "platform": list(runtime_target()), "fixture": "repair/Total", "reliability": "passed", "trials": rows,
                   "summary": aggregate(rows)}
         text = json.dumps(report, indent=2) + "\n"
         if opts.output:

@@ -102,6 +102,7 @@ func (a App) Run(ctx context.Context, args []string) int {
 	sessions.AddCommand(resume)
 	a.addSessionHTML(sessions, agentDir, sessionDir)
 	a.addSessionImport(sessions, agentDir, sessionDir)
+	a.addChangeCommands(sessions, agentDir, sessionDir, &exit)
 
 	models := group("model", "Inspect and update model capabilities")
 	add(models, "list", "List models and capabilities", "list-models", "true", false)
@@ -118,6 +119,7 @@ func (a App) Run(ctx context.Context, args []string) int {
 	add(packages, "enable ID@VERSION", "Activate a pinned package version and authorize its tools", "package-enable", "", true)
 	add(packages, "disable ID", "Deactivate a package", "package-disable", "", true)
 	add(group("config", "Inspect effective configuration"), "show", "Show settings and their sources", "show-config", "true", false)
+	a.addDoctor(root, agentDir, sessionDir, &exit)
 	add(group("resource", "Discover available extension resources"), "list", "List skills, templates, themes and extensions", "resources", "true", false)
 
 	var updateMain bool

@@ -183,6 +183,9 @@ func Delete(dir, id string) error {
 		return err
 	}
 	defer f.Close()
+	if err := os.RemoveAll(changesPath(path)); err != nil {
+		return err
+	}
 	if err := os.Remove(path); err != nil {
 		return err
 	}

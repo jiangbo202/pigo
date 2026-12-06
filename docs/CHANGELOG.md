@@ -2,6 +2,10 @@
 
 ## 未发布
 
+- 新增 `/changes` 和 `/undo`，以及对应的 `pigo session changes`、`pigo session undo`。持久会话会在 `edit` 和 `write` 执行前保存私有文件检查点。恢复单项改动前先核对文件内容和权限。 [改动审查与撤销](usage.md#审查和撤销改动)
+- 新增 `review`、`read-only` 和 Linux `isolated` 三种 `--permissions` 档位。Linux 隔离模式使用 Bubblewrap 运行 Shell。 [权限档位](usage.md#权限档位)
+- 新增 `pigo doctor`，可检查本地配置与凭据状态，输出脱敏 JSON，并按需探测已授权的扩展。交互任务结束时显示状态、工具统计、耗时和可用的用量估算。 [本地诊断](usage.md#本地诊断)
+- 新增候选二进制可靠性验收，覆盖带中文路径的 Git 工作区、进程中断、会话恢复、撤销冲突和只读权限。 [兼容性回归](testing.md#兼容性回归)
 - 新增 `pigo update`，通过 Go 将当前二进制更新到最新正式标签，加 `--main` 可跟随 GitHub 主分支。更新会跳过相同或更旧的版本。 [更新指南](install.md#更新-pigo)
 - CLI 和 Go SDK 共用自定义模型客户端的构造逻辑，两者都应用兼容端点的 token 字段和流式用量设置。SDK 新增可通过 `errors.As` 获取的 `RunError`。
 - Go SDK 新增 `Session.Snapshot()` 和 `Session.WaitIdle(ctx)`，宿主可以读取运行中状态并等待取消后的清理完成。

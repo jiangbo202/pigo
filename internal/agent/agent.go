@@ -99,6 +99,7 @@ type Runner struct {
 	Observe                Observer
 	PrepareTurn            func(context.Context, model.Request) (model.Request, error)
 	BeforeRequest          func(model.Request) error
+	BeforeFileChange       func(runID, callID string, change tools.FileChange) error
 	RecoverOverflow        func(context.Context, model.Request, model.Request) (model.Request, error)
 	Steering               <-chan string
 	SteeringOneAtATime     bool
@@ -310,6 +311,11 @@ func (r Runner) Run(parent context.Context, sessionID string, request model.Requ
 				if err := ctx.Err(); err != nil {
 					result.Status, result.Output = model.ToolInterrupted, err.Error()
 				} else {
+					if action.Change != nil && r.BeforeFileChange != nil {
+						if err := r.BeforeFileChange(runID, call.ID, *action.Change); err != nil {
+							return model.Result{}, fmt.Errorf("file tool was not started: %w", err)
+						}
+					}
 					result = action.Apply(tools.WithProgress(ctx, func(ctx context.Context, text string) error {
 						return emit(ctx, Event{Type: ToolProgress, TurnID: turnID, ToolCallID: call.ID, ToolName: call.Name, Text: text})
 					}))

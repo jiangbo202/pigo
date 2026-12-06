@@ -43,6 +43,8 @@ var builtInSlashCommands = []slashCommand{
 	{"/quit", "Exit Pigo"},
 	{"/resume", "Resume a conversation"},
 	{"/session", "Show the current session ID"},
+	{"/changes", "List recorded file changes or show a diff"},
+	{"/undo", "Restore a recorded file change"},
 	{"/scoped-models", "Choose models for Ctrl+P"},
 	{"/tree", "Browse conversation checkpoints"},
 	{"/context-edit", "Replace or omit a message in model context"},

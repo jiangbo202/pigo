@@ -267,6 +267,9 @@ func (r invocation) addResources(ctx context.Context, registry *tools.Registry, 
 		}
 		result.skills = skills
 	}
+	if r.localToolsOnly() {
+		return result, nil
+	}
 	var project strings.Builder
 	register := func(probe extensionProbe) error {
 		if probe.err == nil && probe.extension.ID == "" {

@@ -15,6 +15,8 @@ func (r invocation) screenHelp(active *session.Journal) string {
 		"/new\tStart a fresh conversation",
 		"/resume [id]\tSearch saved sessions and jump to matching messages",
 		"/session\tShow the current session ID",
+		"/changes [id]\tList recorded file changes or view a diff",
+		"/undo ID --apply\tRestore a recorded file change",
 		"/tree\tBrowse messages, switch branches or summarize",
 		"/context-edit ID TEXT|--omit\tUpdate a message in model context",
 		"/label ID [text]\tLabel a message or clear its label",

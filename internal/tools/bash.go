@@ -59,24 +59,35 @@ func (r *Registry) prepareBash(_ context.Context, args arguments) (Action, error
 			if err != nil || !os.SameFile(expected, info) {
 				return outcome(model.ToolFailed, "working directory changed after preview")
 			}
-			return runBash(ctx, path, command, timeout, limit, nil)
+			return runBash(ctx, path, command, timeout, limit, nil, r.policy.Isolation)
 		},
 	}, nil
 }
 
 func RunDirect(ctx context.Context, dir, command string, output io.Writer) model.Outcome {
-	return runBash(ctx, dir, command, 60*time.Second, 16<<10, output)
+	return runBash(ctx, dir, command, 60*time.Second, 16<<10, output, nil)
 }
 
-func runBash(ctx context.Context, dir, command string, timeout time.Duration, limit int, live io.Writer) model.Outcome {
+func (s *ShellIsolation) RunDirect(ctx context.Context, dir, command string, output io.Writer) model.Outcome {
+	return runBash(ctx, dir, command, 60*time.Second, 16<<10, output, s)
+}
+
+func runBash(ctx context.Context, dir, command string, timeout time.Duration, limit int, live io.Writer, isolation *ShellIsolation) model.Outcome {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	if isolation != nil {
+		cmd, err := isolation.command(ctx, dir, command)
+		if err != nil {
+			return outcome(model.ToolFailed, err.Error())
+		}
+		return runShellProcess(ctx, cmd, limit, live)
+	}
 	home, err := os.MkdirTemp("", "pigo-bash-")
 	if err != nil {
 		return outcome(model.ToolFailed, "cannot create a temporary command environment")
 	}
 	defer os.RemoveAll(home)
 
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
 	cmd := exec.CommandContext(ctx, "/bin/bash", "--noprofile", "--norc", "-o", "pipefail", "-c", command)
 	cmd.Dir = dir
 	cmd.Env = []string{"HOME=" + home, "TMPDIR=" + home, "PATH=" + commandPath(), "LANG=C.UTF-8"}
@@ -95,6 +106,10 @@ func runBash(ctx context.Context, dir, command string, timeout time.Duration, li
 			}
 		}
 	}
+	return runShellProcess(ctx, cmd, limit, live)
+}
+
+func runShellProcess(ctx context.Context, cmd *exec.Cmd, limit int, live io.Writer) model.Outcome {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return killGroup(cmd.Process.Pid) }
 	cmd.WaitDelay = 500 * time.Millisecond
@@ -108,7 +123,7 @@ func runBash(ctx context.Context, dir, command string, timeout time.Duration, li
 		}
 		return outcome(model.ToolFailed, "cannot start bash: "+err.Error())
 	}
-	err = cmd.Wait()
+	err := cmd.Wait()
 	duration := max(1, time.Since(started).Milliseconds())
 	// Reap straggling descendants in the shell's process group, including
 	// background commands that closed the inherited output descriptors.

@@ -145,8 +145,13 @@ func (r *Registry) prepareChange(path string, replace bool, change func([]byte) 
 	if replace && bytes.Equal(before, after) {
 		return Action{}, errors.New("file contents would remain the same")
 	}
+	mode := os.FileMode(0600)
+	if original != nil {
+		mode = original.Mode().Perm()
+	}
 	return Action{
 		Preview: changePreview(path, replace, before, after),
+		Change:  &FileChange{Path: path, Existed: replace, Mode: mode, Before: string(before), After: string(after)},
 		Apply: func(ctx context.Context) model.Outcome {
 			parent, err := r.root.OpenRoot(parentPath)
 			if err != nil {

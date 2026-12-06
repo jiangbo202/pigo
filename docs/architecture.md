@@ -19,6 +19,7 @@ flowchart TD
 
     Session <-->|启动任务、准备每轮上下文、记录事件| Agent["agent · 模型与工具循环"]
     Session -->|读写| Journal[("本地 JSONL 会话")]
+    Session -->|文件工具执行前| Changes[("私有文件检查点")]
     Agent <-->|请求、文本与工具调用| Model["model · 模型目录与协议适配"]
     Model <-->|流式 API| Provider["云端模型或本地端点"]
 
@@ -33,8 +34,8 @@ flowchart TD
 | [`cli`](https://github.com/jiangbo202/pigo/tree/main/internal/cli) | Cobra 处理命令与参数，Bubble Tea 处理终端交互。装配任务，将运行事件转成终端输出、JSON 或 RPC 通知。 |
 | [`agent`](https://github.com/jiangbo202/pigo/tree/main/internal/agent) | 串联模型请求、工具审批与执行，处理取消、Steering 和任务预算。 |
 | [`model`](https://github.com/jiangbo202/pigo/tree/main/internal/model) | 记录供应商和模型能力，适配请求格式、流式回复、工具调用与用量。CLI 和 SDK 共用自定义供应商的协议客户端构造逻辑。 |
-| [`session`](https://github.com/jiangbo202/pigo/tree/main/internal/session) | 连接 Agent 与会话日志，组装每轮上下文、保存提示快照、记录运行事件和恢复分支。会话列表使用可重建的偏移索引。 |
-| [`tools`](https://github.com/jiangbo202/pigo/tree/main/internal/tools) | 注册 `read`、`edit`、`write`、`bash` 等工具，检查参数、路径和权限，返回执行结果。 |
+| [`session`](https://github.com/jiangbo202/pigo/tree/main/internal/session) | 组装每轮上下文、保存提示快照、记录运行事件和恢复分支。会话列表使用可重建的偏移索引。持久会话另存文件修改前后的内容，供审查和撤销。 |
+| [`tools`](https://github.com/jiangbo202/pigo/tree/main/internal/tools) | 注册 `read`、`edit`、`write`、`bash` 等工具，检查参数、路径和权限，返回执行结果。Linux 隔离档位通过 Bubblewrap 执行 Shell。 |
 | [`config`](https://github.com/jiangbo202/pigo/tree/main/internal/config) | 合并用户设置、可信项目设置、环境变量和命令行覆盖，读取凭据和 `AGENTS.md` 等指令。 |
 | [`resources`](https://github.com/jiangbo202/pigo/tree/main/internal/resources) | 发现 Skill、模板和主题，校验、安装和启用本地或远程扩展包。 |
 | [`extensions`](https://github.com/jiangbo202/pigo/tree/main/internal/extensions) | 校验扩展清单，握手后把扩展工具注册到工具表，并通过子进程处理工具调用。 |
@@ -84,6 +85,9 @@ sequenceDiagram
                 end
                 alt 校验通过且已授权
                     Agent->>Session: 执行前记录工具意图
+                    opt 持久会话中的内置文件写入
+                        Agent->>Session: 保存文件改动检查点
+                    end
                     Agent->>Tools: 读取文件、修改代码或运行测试
                     Tools-->>Agent: 返回输出、退出状态或错误
                 else 校验失败或未获授权
@@ -96,7 +100,9 @@ sequenceDiagram
     end
     Agent->>Session: 记录任务结束状态
     Agent-->>CLI: 返回结束事件
-    CLI-->>User: 显示最终回复及已执行的检查
+    CLI-->>User: 显示最终回复和运行统计
 ```
 
 工具审批、执行和结果回传位于 [Agent 循环](https://github.com/jiangbo202/pigo/blob/main/internal/agent/agent.go)。[会话服务](https://github.com/jiangbo202/pigo/blob/main/internal/session/service.go)负责持久化。退出后可用 `/resume` 恢复当前分支，已完成的工具调用沿用记录结果。
+
+文件检查点使用会话、运行和工具调用 ID 关联已落盘的工具结果。持久会话在写入前保存快照，因此可以在进程中断后检查结果未知的改动。用户可先查看 diff，再明确授权撤销。撤销时重新核对文件内容和权限。检查点保存在 JSONL 旁边的 `.jsonl.changes` 目录，仅供本地审查和恢复。 [检查点实现](../internal/session/changes.go) · [撤销入口](../internal/cli/session_changes.go)

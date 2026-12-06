@@ -30,7 +30,7 @@
 
    ```sh
    cd /path/to/project
-   pigo
+   pigo --permissions review
    ```
 3. 输入 `/login` 设置 API Key 或登录 ChatGPT，再用 `/model` 选模型。可以先问「这个项目的入口在哪里，怎样运行测试？」
 
@@ -42,9 +42,10 @@
 | --- | --- |
 | **终端交互** | 流式显示 Markdown，用 `@` 引用文件或附带图片。运行时可以补充指令，也可以排队等当前任务结束后发送。 |
 | **会话恢复** | 用 `/resume` 继续任务，用 `/tree` 浏览分支。支持上下文压缩和 JSONL、HTML 导出。 |
+| **改动审查** | 用 `/changes` 查看内置文件工具的改动，用 `/undo` 撤销选中的单项改动。 |
 | **模型与集成** | 连接托管供应商或兼容的本地端点，通过 CLI、stdio RPC 或 Go SDK 接入。 |
 
-> Pigo CLI 默认允许模型调用 Bash。交互模式下，内置文件修改工具按各自的设置请求审批。 [使用与权限](docs/usage.md#在终端里工作)
+> 想在执行 Shell 或修改文件前确认，使用 `--permissions review`。省略权限档位时仍使用已有设置和 CLI 默认权限。 [权限档位](docs/usage.md#权限档位)
 
 ## 扩展
 

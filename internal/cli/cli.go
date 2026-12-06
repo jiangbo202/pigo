@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
@@ -75,6 +76,7 @@ func (a App) bindCommand(flags *pflag.FlagSet, agentDir, sessionDir *string, pac
 	allowOverwrite := flags.Bool("allow-overwrite", false, "allow replacing entire files with --allow-write")
 	allowBash := flags.Bool("allow-bash", true, "allow model-requested Bash commands without routine confirmation")
 	readOnly := flags.Bool("read-only", false, "restrict model tools to read permissions")
+	permissionProfile := flags.String("permissions", "", "permission profile: review, read-only, or isolated")
 	var sf sessionFlags
 	sf.register(flags)
 	var rf resourceFlags
@@ -160,6 +162,31 @@ func (a App) bindCommand(flags *pflag.FlagSet, agentDir, sessionDir *string, pac
 			return exitOK
 		}
 		r := invocation{App: a, workspace: workspace, agentDir: agentDir, store: store, sf: sf, rf: rf, mode: *mode, report: report, readOnly: *readOnly}
+		r.permissionProfile = *permissionProfile
+		switch r.permissionProfile {
+		case "", "review":
+		case "read-only":
+			r.readOnly = true
+		case "isolated":
+			if r.readOnly {
+				return a.fail(exitUsage, errors.New("choose --read-only or --permissions isolated"))
+			}
+			if insideWorkspace(workspace.CWD, agentDir) {
+				return a.fail(exitUsage, errors.New("the isolated workspace must not contain the Pigo profile"))
+			}
+			if insideWorkspace(workspace.CWD, store.Dir) {
+				return a.fail(exitUsage, errors.New("the isolated workspace must not contain the Pigo session directory"))
+			}
+			r.isolation, err = tools.NewShellIsolation(workspace.CWD)
+			if err != nil {
+				return a.fail(exitUsage, err)
+			}
+		default:
+			return a.fail(exitUsage, errors.New("--permissions must be review, read-only, or isolated"))
+		}
+		if r.localToolsOnly() && len(rf.extensions) > 0 {
+			return a.fail(exitUsage, errors.New("this permission profile disables executable extensions"))
+		}
 		if report != nil {
 			r.observer = report.observe
 		}
@@ -196,6 +223,12 @@ func (a App) bindCommand(flags *pflag.FlagSet, agentDir, sessionDir *string, pac
 		r.settings, err = a.loadSettings(agentDir, workspace)
 		if err != nil {
 			return a.fail(exitUsage, err)
+		}
+		if r.permissionProfile != "" {
+			r.settings.Write, r.settings.Overwrite, r.settings.Bash = false, false, r.isolation != nil
+			for _, key := range []string{"permissions.write", "permissions.overwrite", "permissions.bash"} {
+				r.settings.Sources[key] = "--permissions " + r.permissionProfile
+			}
 		}
 		overrides := []struct {
 			flag, field string
@@ -295,30 +328,44 @@ func (a App) bindCommand(flags *pflag.FlagSet, agentDir, sessionDir *string, pac
 
 type invocation struct {
 	App
-	workspace        config.Workspace
-	agentDir         string
-	store            session.Store
-	sf               sessionFlags
-	mode             string
-	readOnly         bool
-	modelOverride    string
-	thinkingOverride model.Thinking
-	fastOverride     *bool
-	settings         config.Settings
-	rf               resourceFlags
-	resources        resources.Catalog
-	observer         agent.Observer
-	report           *diagnosticReport
-	view             *transcript
-	restoreHistory   func(*session.Journal)
-	restoreDraft     func(draft session.Draft, keepExisting bool)
-	pending          *messageQueue
-	extensionInbox   *extensionInbox
-	reviewContext    context.Context
-	contextModel     string
-	contextOverhead  int
-	chatGPTAccountID string
-	catalogBase      *model.Registry
+	workspace         config.Workspace
+	agentDir          string
+	store             session.Store
+	sf                sessionFlags
+	mode              string
+	readOnly          bool
+	permissionProfile string
+	isolation         *tools.ShellIsolation
+	modelOverride     string
+	thinkingOverride  model.Thinking
+	fastOverride      *bool
+	settings          config.Settings
+	rf                resourceFlags
+	resources         resources.Catalog
+	observer          agent.Observer
+	report            *diagnosticReport
+	view              *transcript
+	restoreHistory    func(*session.Journal)
+	restoreDraft      func(draft session.Draft, keepExisting bool)
+	pending           *messageQueue
+	extensionInbox    *extensionInbox
+	reviewContext     context.Context
+	contextModel      string
+	contextOverhead   int
+	chatGPTAccountID  string
+	catalogBase       *model.Registry
+}
+
+func (r invocation) localToolsOnly() bool {
+	return r.permissionProfile == "read-only" || r.isolation != nil
+}
+
+func insideWorkspace(workspace, path string) bool {
+	if physical, err := filepath.EvalSymlinks(path); err == nil {
+		path = physical
+	}
+	relative, err := filepath.Rel(workspace, path)
+	return err == nil && filepath.IsLocal(relative)
 }
 
 func (a App) isTTY() bool {
@@ -424,7 +471,7 @@ func (r *invocation) executePromptInput(ctx context.Context, active **session.Jo
 	var registry *tools.Registry
 	var toolSet []model.Tool
 	if selection.Model.SupportsTools {
-		policy := tools.Policy{Write: r.settings.Write || approve != nil, Overwrite: r.settings.Overwrite || approve != nil, Shell: r.settings.Bash || approve != nil}
+		policy := tools.Policy{Write: r.settings.Write || approve != nil, Overwrite: r.settings.Overwrite || approve != nil, Shell: r.settings.Bash || approve != nil, Isolation: r.isolation}
 		if r.readOnly {
 			policy = tools.Policy{}
 		}
@@ -540,6 +587,15 @@ func (r *invocation) executePromptInput(ctx context.Context, active **session.Jo
 	}
 	stream := r.settings.Stream || r.mode == "interactive"
 	started := time.Now()
+	var summary *diagnosticReport
+	if r.mode == "interactive" {
+		summary = startDiagnosticReport(r.mode)
+		defer func() {
+			if summary.RunID != "" {
+				fmt.Fprintln(a.Diagnostics, summary.terminalSummary())
+			}
+		}()
+	}
 	encoder := json.NewEncoder(a.Output)
 	encoder.SetEscapeHTML(false)
 	price := selection.Model.Pricing
@@ -594,6 +650,14 @@ func (r *invocation) executePromptInput(ctx context.Context, active **session.Jo
 	}
 	publish := func(ctx context.Context, event agent.Event) error {
 		event = redactEvent(event, secrets)
+		if event.Usage != nil && (r.report != nil || summary != nil) {
+			usage := *event.Usage
+			usage.EstimatedCostUSD = price.Estimate(&usage, time.Now().UTC())
+			event.Usage = &usage
+		}
+		if summary != nil {
+			_ = summary.observe(ctx, event)
+		}
 		if r.observer != nil && (event.Type != agent.ToolStarted || r.mode != "json" && r.view == nil) {
 			if err := r.observer(ctx, event); err != nil {
 				return err
@@ -689,6 +753,9 @@ func (r *invocation) executePromptInput(ctx context.Context, active **session.Jo
 		PollSteering:    r.pollSteering(),
 		PendingSteering: r.pendingSteering(),
 		Observe:         observe,
+		BeforeFileChange: func(runID, callID string, change tools.FileChange) error {
+			return service.RecordFileChange(cwd, runID, callID, change)
+		},
 	}
 	if r.extensionInbox != nil {
 		r.extensionInbox.bind(journal.Header.ID, journal.ExtensionMessageIDs())

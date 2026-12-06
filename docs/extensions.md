@@ -29,7 +29,7 @@ Pigo 的对话、内置工具、会话恢复和其他扩展可以独立使用。
 
 ### Pigo Memory 可选扩展
 
-在 `pigo-extensions` 仓库的 `pigo-memory/README.md` 查看从源码构建和独立安装的命令。用支持会话复盘的 Pigo 安装并启用 `pigo-memory@0.3.1`，然后照常启动终端或 RPC 会话。持久会话累计三个成功请求后可以自动触发一次复盘。可用 `--enable=false` 先安装，等准备好再启用。
+在 `pigo-extensions` 仓库的 `pigo-memory/README.md` 查看从源码构建和独立安装的命令。用支持会话复盘的 Pigo 安装并启用 `pigo-memory@1.0.0`，然后照常启动终端或 RPC 会话。持久会话累计三个成功请求后可以自动触发一次复盘。可用 `--enable=false` 先安装，等准备好再启用。
 
 复盘用当前配置的模型查看有限的历史片段和已有笔记，建议保存在用户配置目录内。用 `pigo-memory__reviews` 查询建议和出处。自动复盘随包启用，启动时自动注入笔记则需要先信任项目，再明确选定笔记。用 `pigo package disable pigo-memory` 停止后续复盘。 [日常用法](usage.md#可选的项目记忆) · [后台复盘协议](extensions/protocol-v1.md#会话后台复盘)
 

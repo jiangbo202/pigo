@@ -268,6 +268,23 @@ func (r *invocation) interactiveCommand(active **session.Journal, line string) (
 						fmt.Fprintln(r.Diagnostics, "Estimated token cost: unavailable")
 					}
 				}
+			case "/changes":
+				if err := printChanges(r.Output, *active, strings.Fields(arg)); err != nil {
+					r.fail(exitRun, err)
+				}
+			case "/undo":
+				fields := strings.Fields(arg)
+				if r.readOnly {
+					fmt.Fprintln(r.Diagnostics, "pigo: undo requires a writable session")
+				} else if len(fields) != 2 || fields[1] != "--apply" {
+					fmt.Fprintln(r.Diagnostics, "pigo: review /changes CHANGE_ID, then use /undo CHANGE_ID --apply")
+				} else {
+					work = func(ctx context.Context, _ approval) {
+						if err := undoChange(ctx, r.Output, r.workspace, *active, fields[0]); err != nil {
+							r.fail(exitRun, err)
+						}
+					}
+				}
 			case "/new":
 				if *active != nil {
 					(*active).Close()
@@ -448,6 +465,10 @@ func withBashSession(ctx context.Context, journal *session.Journal, modelName, m
 }
 
 func (r invocation) directShell(ctx context.Context, active **session.Journal, command string, private bool) {
+	if r.permissionProfile == "read-only" {
+		fmt.Fprintln(r.Diagnostics, "pigo: the read-only permission profile disables direct shell commands")
+		return
+	}
 	if !private && *active == nil {
 		j, err := r.createSession()
 		if err != nil {
@@ -474,7 +495,12 @@ func (r invocation) directShell(ctx context.Context, active **session.Journal, c
 		output = r.view.command(commandPanel)
 	}
 	display := liveOutput{out: output}
-	result := tools.RunDirect(ctx, r.workspace.CWD, command, &display)
+	var result model.Outcome
+	if r.isolation != nil {
+		result = r.isolation.RunDirect(ctx, r.workspace.CWD, command, &display)
+	} else {
+		result = tools.RunDirect(ctx, r.workspace.CWD, command, &display)
+	}
 	_ = display.finish()
 	if r.view != nil && r.view.command != nil {
 		status = r.view.command(shellPanel(result.Status))

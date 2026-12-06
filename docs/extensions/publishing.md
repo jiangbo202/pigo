@@ -20,6 +20,14 @@ shasum -a 256 "$asset" > SHA256SUMS
 
 ## 发布和安装
 
+在 `pigo-extensions` 仓库提交发布改动前，可先执行版本和校验值检查。发布工作流在构建产物前也会执行这项检查。
+
+```sh
+python3 scripts/build_release.py pigo-memory-v1.0.0 --check
+```
+
+标签必须符合 `PACKAGE-vVERSION`，并指向包含对应 `package.json` 版本的提交。Go 扩展的 `extension.json` 也要使用相同版本。若旧发布任务因版本不一致失败，修正版本与标签指向后，推送对应标签触发新的任务。GitHub Actions 重跑会沿用原任务的提交。 [GitHub Actions 重跑说明](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs)
+
 在扩展仓库创建公开 Release `text-utils-v1.0.0`，附上 `text-utils_1.0.0.tar.gz` 和 `SHA256SUMS`。
 
 用户可以用固定版本直接安装。将 `OWNER` 和 `REPO` 换成扩展仓库的账号和仓库名。

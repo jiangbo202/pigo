@@ -42,4 +42,5 @@ jobs:
       - run: go test -race ./...
       - run: go build ./cmd/pigo
       - run: ./pigo --help
+      - run: python3 scripts/verify_reliability.py ./pigo
       - run: go run ./examples/sdk

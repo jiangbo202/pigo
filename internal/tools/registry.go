@@ -28,6 +28,7 @@ type Policy struct {
 	Write     bool
 	Overwrite bool
 	Shell     bool
+	Isolation *ShellIsolation
 }
 
 func (p Policy) allows(permission Permission) bool {
@@ -144,6 +145,7 @@ type Action struct {
 	Preview string
 	Detail  string // Display-only text for calls that do not require approval.
 	Apply   func(context.Context) model.Outcome
+	Change  *FileChange
 }
 
 type Registry struct {

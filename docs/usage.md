@@ -1,6 +1,6 @@
 # 使用 Pigo
 
-在目标项目目录运行 `pigo`。输入 `/login` 配置 API Key 或登录 ChatGPT，再用 `/model` 选择模型。 [安装指南](install.md) · [文档索引](README.md)
+在目标项目目录运行 `pigo --permissions review`，可在文件写入和 Shell 执行前逐次确认。输入 `/login` 配置 API Key 或登录 ChatGPT，再用 `/model` 选择模型。 [安装指南](install.md) · [文档索引](README.md)
 
 ## 在终端里工作
 
@@ -12,13 +12,15 @@
 | 排队等当前任务完成后再发送 | 按 Alt+Enter |
 | 继续之前的任务 | 用 `/resume` 选择会话，或在原目录运行 `pigo --continue` |
 | 浏览分支或手动压缩旧历史 | 使用 `/tree` 或 `/compact` |
+| 查看文件修改或撤销某一项 | 使用 `/changes` 或 `/undo CHANGE_ID --apply` |
 | 配置本地模型或查看设置来源 | 运行 `pigo model add --help` 或 `pigo config show` |
+| 排查配置、会话和扩展问题 | 运行 `pigo doctor` |
 
 输入 `@` 会先显示当前目录的候选，跨目录结果随后补齐。按 Enter 或 Tab 进入目录或插入文件。运行中可以继续选文件或用 Ctrl+V 粘贴截图。带文件引用或截图的消息会等当前任务结束后发送，文件内容在实际发送时读取。用 Ctrl+Q 或 `/queue` 查看队列，按 Enter 取回所选消息，按 Delete 移除。Alt+↑ 取回草稿能容纳的待发消息。
 
 Pigo CLI 默认直接执行模型请求的 Bash 命令。用 `pigo --allow-bash=false` 启动可恢复逐次确认，或在用户级 `settings.json` 中设置 `"permissions": {"bash": false}`。无审批界面时，这项设置会禁用模型的 Bash 工具。若只想审批特定命令，可以安装 [Bash 审批示例](extensions.md#bash-审批示例)。内置文件修改工具有各自的审批设置。Go SDK 仍通过 `AllowBash` 或用户设置启用 Bash。
 
-已有会话按工作目录保存在 `~/.pigo/agent/sessions/`。备份会话时保留 JSONL 文件即可，列表索引可从会话文件重建。要临时运行，可加 `--no-session`。 [会话索引](message-system/session-tree.md#会话列表与索引)
+已有会话按工作目录保存在 `~/.pigo/agent/sessions/`。JSONL 保存会话，旁边的 `.jsonl.changes` 目录保存撤销所需的文件记录。需要保留撤销能力时一起备份，列表索引可以重建。要临时运行，可加 `--no-session`。 [会话索引](message-system/session-tree.md#会话列表与索引)
 
 在 `/resume` 中输入会话名、关键词、路径或报错片段，可以搜索当前工作目录的已保存会话。正文搜索沿各会话的活动分支查找，包含已经压缩的原始消息和工具输出。用方向键选择命中，按 Enter 恢复会话并定位到该消息。之后发送新消息仍会从原来的会话末尾继续。
 
@@ -37,6 +39,32 @@ Pigo CLI 默认直接执行模型请求的 Bash 命令。用 `pigo --allow-bash=
 系统提示和工具定义发生变更时，Pigo 会在当前分支保存快照。JSONL 导出的 `prompt_snapshot` 记录和 RPC 的 `session/snapshot` 可用于查看历史配置。恢复分支后，新请求使用当前系统提示和工具权限。
 
 工具返回的图片与原工具调用一起保存，可在终端历史和 HTML 导出中查看。支持图片输入的模型可以读取这些图片。JSON 和 RPC 的 `tool_finished` 事件随工具结果发送图片和结构化详情。
+
+### 权限档位
+
+| 档位 | 行为 |
+| --- | --- |
+| `--permissions review` | 内置写入和 Shell 默认需要交互确认。运行脚本时可用 `--allow-write` 或 `--allow-bash` 单独授权。 |
+| `--permissions read-only` | 模型只能使用只读本地工具。当前会话也禁用 `!` 和 `!!` 直连 Shell、撤销以及可执行扩展。 |
+| `--permissions isolated` | Linux 上用 Bubblewrap 运行 Shell。工作目录挂载到 `/workspace`，命令使用独立的网络命名空间和临时 HOME。可执行扩展停用。命名空间不可用时命令失败。 |
+
+隔离档位要求 Linux 的 `/usr/bin/bwrap` 或 `/bin/bwrap`，并要求 Pigo 配置与会话目录位于工作目录外。Shell 看到工作目录和只读的系统运行时目录，`/proc` 为空。Pigo 本身仍使用配置中的模型连接。 [Bubblewrap 文档](https://github.com/containers/bubblewrap)
+
+### 审查和撤销改动
+
+持久会话中，内置 `edit` 和 `write` 在写入前会单独保存文件的原始内容和预期结果。用 `/changes` 列出记录，`/changes CHANGE_ID` 查看 diff。状态 `applied` 表示成功的工具结果已经保存，`unknown` 表示任务结束时未能确认操作结果，`undone` 表示已记录撤销。Shell 和扩展写入的文件不在这份记录内。文件快照只保存在本地私有会话目录，单会话最多 64 MiB。达到上限时，开启新会话可继续使用这些工具。
+
+在当时执行文件工具的工作目录确认后，运行 `/undo CHANGE_ID --apply`。每次处理一个文件，先检查当前内容和权限是否匹配该记录的写入结果。发现后续改动时会保留文件并报告冲突。同一文件改过多次时，从最新记录开始撤销。也可以在离开终端会话后使用以下命令。
+
+```sh
+pigo session changes SESSION_ID
+pigo session changes SESSION_ID CHANGE_ID
+pigo session undo SESSION_ID CHANGE_ID --apply
+```
+
+### 本地诊断
+
+交互任务结束时显示状态、轮数、工具状态、耗时、已报告的 token 数和可用的估算费用。`pigo doctor` 可在未登录时运行，检查本地配置、模型凭据是否已配置、会话目录和已启用的扩展包。`pigo doctor --json` 输出去除本地路径和凭据值的报告。要检查扩展是否能启动，可加 `--probe-extensions`，它会与已授权的可执行扩展握手。诊断命令不发模型请求，也不会执行密码管理器命令。
 
 ### 可选的项目记忆
 
