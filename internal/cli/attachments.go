@@ -18,6 +18,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/jiangbo202/pigo/internal/model"
@@ -30,10 +31,18 @@ const (
 	imageSuffix         = `\.(?:png|jpe?g|webp|gif|bmp)`
 )
 
-var pathToken = regexp.MustCompile(`(?:^|\s)(@?(?:"[^"\r\n]+"|'[^'\r\n]+'|(?:[^\s"'\\]|\\[^\r\n])+))`)
+const (
+	fileReferencePunctuation = "，．：；！？（）［］｛｝“”‘’…—。、「」『』《》【】"
+	fileReferenceBoundary    = `[\s\p{Z}\x{85}\x{B}` + fileReferencePunctuation + `]`
+	unquotedPathChar         = `(?:[^\s"'\\]|\\[^\r\n])`
+	quotedPathChar           = `(?:[^"\\\r\n]|\\[^\r\n])`
+)
+
+var pathToken = regexp.MustCompile(`^@?(?:"` + quotedPathChar + `*"|'[^'\r\n]+'|` + unquotedPathChar + `+)`)
 var imageExtension = regexp.MustCompile(`(?i)` + imageSuffix)
 var spacedImagePath = regexp.MustCompile(`(?i)(?:^|\s)(@?(?:/|~/|\./)[^"';\r\n\\]+?` + imageSuffix + `)(?:\s|$)`)
 var escapedPathChar = regexp.MustCompile(`\\(.)`)
+var escapedQuotedPathChar = regexp.MustCompile(`\\(["\\])`)
 
 type promptFileRef struct {
 	name     string
@@ -49,17 +58,59 @@ func isImageFile(name string) bool {
 	return ext != "" && imageExtension.FindString(ext) == ext
 }
 
+func startsFileReference(value string, index int) bool {
+	before, _ := utf8.DecodeLastRuneInString(value[:index])
+	return index == 0 || unicode.IsSpace(before) || strings.ContainsRune(fileReferencePunctuation, before)
+}
+
+// A word like 看看，@目录/图片.png may look like a bare image path to the
+// tokenizer. Let the marker start a reference while keeping embedded @ in
+// actual paths such as ./目录，@备份/图片.png.
+func containsProseReference(token string) bool {
+	firstSegment, _, _ := strings.Cut(token, "/")
+	for i, r := range firstSegment {
+		// An ASCII space inside an unquoted token was already escaped.
+		if r == '@' && i > 0 && firstSegment[i-1] >= utf8.RuneSelf && startsFileReference(firstSegment, i) {
+			return true
+		}
+	}
+	return false
+}
+
 func promptFileReferences(prompt string) []promptFileRef {
 	if !strings.Contains(prompt, "@") && !imageExtension.MatchString(prompt) {
 		return nil
 	}
 	var refs []promptFileRef
 	var tokenImages []string
-	for _, match := range pathToken.FindAllStringSubmatch(prompt, -1) {
-		name, at := strings.CutPrefix(match[1], "@")
+	end := 0
+	for i, char := range prompt {
+		if i < end {
+			continue
+		}
+		if char == '@' {
+			if !startsFileReference(prompt, i) {
+				continue
+			}
+		} else if i != 0 && !strings.ContainsRune(" \t\n\f\r", rune(prompt[i-1])) {
+			continue
+		}
+		token := pathToken.FindString(prompt[i:])
+		if token == "" {
+			continue
+		}
+		name, at := strings.CutPrefix(token, "@")
 		quoted := len(name) >= 2 && (name[0] == '"' && name[len(name)-1] == '"' || name[0] == '\'' && name[len(name)-1] == '\'')
+		if !at && !quoted && containsProseReference(token) {
+			continue
+		}
+		end = i + len(token)
 		if quoted {
+			double := name[0] == '"'
 			name = name[1 : len(name)-1]
+			if double && at {
+				name = escapedQuotedPathChar.ReplaceAllString(name, "$1")
+			}
 		} else {
 			name = escapedPathChar.ReplaceAllString(name, "$1")
 		}

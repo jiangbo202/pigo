@@ -18,6 +18,8 @@
 
 输入 `@` 会先显示当前目录的候选，跨目录结果随后补齐。按 Enter 或 Tab 进入目录或插入文件。运行中可以继续选文件或用 Ctrl+V 粘贴截图。带文件引用或截图的消息会等当前任务结束后发送，文件内容在实际发送时读取。用 Ctrl+Q 或 `/queue` 查看队列，按 Enter 取回所选消息，按 Delete 移除。Alt+↑ 取回草稿能容纳的待发消息。
 
+文件名本身以 `@` 开头时，引用包含两个 `@`，例如 `@@types/global.d.ts`。中文标点和全角空格之后也可以输入 `@` 打开补全，选中的路径会保留文件名原有的空格。
+
 Pigo CLI 默认直接执行模型请求的 Bash 命令。用 `pigo --allow-bash=false` 启动可恢复逐次确认，或在用户级 `settings.json` 中设置 `"permissions": {"bash": false}`。无审批界面时，这项设置会禁用模型的 Bash 工具。若只想审批特定命令，可以安装 [Bash 审批示例](extensions.md#bash-审批示例)。内置文件修改工具有各自的审批设置。Go SDK 仍通过 `AllowBash` 或用户设置启用 Bash。
 
 已有会话按工作目录保存在 `~/.pigo/agent/sessions/`。JSONL 保存会话，旁边的 `.jsonl.changes` 目录保存撤销所需的文件记录。需要保留撤销能力时一起备份，列表索引可以重建。要临时运行，可加 `--no-session`。 [会话索引](message-system/session-tree.md#会话列表与索引)

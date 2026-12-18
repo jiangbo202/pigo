@@ -103,3 +103,144 @@ func TestScreenCompletesWorkspaceDirectoriesAndFiles(t *testing.T) {
 		t.Fatal("the file menu intercepted a shell command")
 	}
 }
+
+func TestFileCompletionPreservesLiteralAtAndUnicodePaths(t *testing.T) {
+	for _, tt := range []struct {
+		name, prefix, dir, siblingDir, file, siblingFile, query string
+	}{
+		{
+			name: "literal at", prefix: "查看，@@ty", dir: "@types", siblingDir: "types",
+			file: "global.d.ts", siblingFile: "global.d.ts", query: "glob",
+		},
+		{
+			name: "fullwidth spaces", prefix: "查看\u3000@项目\u3000", dir: "项目\u3000资料", siblingDir: "项目 资料",
+			file: "说明\u3000文件.md", siblingFile: "说明 文件.md", query: "说明\u3000文",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cwd := t.TempDir()
+			write := func(dir, name, contents string) {
+				t.Helper()
+				if err := os.MkdirAll(filepath.Join(cwd, dir), 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(cwd, dir, name), []byte(contents), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write(tt.dir, tt.file, "补全时的内容")
+			write(tt.siblingDir, tt.siblingFile, "相似目录中的文件")
+			if tt.file != tt.siblingFile {
+				write(tt.dir, tt.siblingFile, "半角空格文件")
+			}
+
+			m := newScreen(t.Context(), invocation{
+				App:       App{Env: func(string) string { return "" }},
+				workspace: config.Workspace{CWD: cwd},
+			}, nil, resources.Theme{})
+			m.editor.Focus()
+			typeText := func(text string) { m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(text)}) }
+
+			typeText(tt.prefix)
+			if matches := m.completion.matches; len(matches) != 1 || matches[0].description != tt.dir+"/" {
+				t.Fatalf("wrong directory candidates: %+v", matches)
+			}
+			m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+			if text := m.editor.Value(); !strings.HasSuffix(text, "@"+tt.dir+"/") {
+				t.Fatalf("wrong completed directory: %q", text)
+			}
+			blocks, err := promptAttachments(cwd, m.editor.Value(), false, nil)
+			if err != nil || len(blocks) != 1 {
+				t.Fatalf("directory should send just the prompt: %+v, %v", blocks, err)
+			}
+
+			typeText(tt.query)
+			path := tt.dir + "/" + tt.file
+			if matches := m.completion.matches; len(matches) != 1 || matches[0].description != path {
+				t.Fatalf("wrong file candidates: %+v", matches)
+			}
+			m.Update(tea.KeyMsg{Type: tea.KeyTab})
+			if text := m.editor.Value(); !strings.HasSuffix(text, "@"+path+" ") {
+				t.Fatalf("wrong completed file: %q", text)
+			}
+
+			write(tt.dir, tt.file, "发送时的新内容")
+			blocks, err = promptAttachments(cwd, strings.TrimSpace(m.editor.Value()), false, nil)
+			if err != nil || len(blocks) != 2 || blocks[1].Attachment != path ||
+				!strings.HasSuffix(blocks[1].Value, "发送时的新内容") {
+				t.Fatalf("wrong file snapshot: %+v, %v", blocks, err)
+			}
+		})
+	}
+}
+
+func TestFileCompletionQuotesTrailingFullwidthSpace(t *testing.T) {
+	cwd := t.TempDir()
+	const file = "尾部\"空格\u3000"
+	if err := os.WriteFile(filepath.Join(cwd, file), []byte("带全角空格的文件"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	m := newScreen(t.Context(), invocation{
+		App:       App{Env: func(string) string { return "" }},
+		workspace: config.Workspace{CWD: cwd},
+	}, nil, resources.Theme{})
+	m.editor.Focus()
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("查看：@尾部")})
+	m.Update(tea.KeyMsg{Type: tea.KeyTab})
+	draft := strings.TrimSpace(m.editor.Value())
+	if draft != "查看：@\"尾部\\\"空格\u3000\"" {
+		t.Fatalf("trailing space was not quoted: %q", draft)
+	}
+	blocks, err := promptAttachments(cwd, draft, false, nil)
+	if err != nil || len(blocks) != 2 || blocks[1].Attachment != file {
+		t.Fatalf("wrong trailing-space snapshot: %+v, %v", blocks, err)
+	}
+}
+
+func TestPromptFileReferencesAfterChinesePunctuation(t *testing.T) {
+	for _, tt := range []struct{ prompt, name string }{
+		{"查看，@文档，@备份/说明.md", "文档，@备份/说明.md"},
+		{"查看：@文档/图片.png", "文档/图片.png"},
+		{"打开 ./文档，@备份/图片.png", "./文档，@备份/图片.png"},
+		{"查看：@\"项目\u3000资料/说明.md\" 后文", "项目\u3000资料/说明.md"},
+		{"请联系 user@example.com", ""},
+	} {
+		got := promptFileReferences(tt.prompt)
+		if tt.name == "" && len(got) == 0 {
+			continue
+		}
+		if len(got) != 1 || got[0].name != tt.name {
+			t.Errorf("%q references %+v, want %q", tt.prompt, got, tt.name)
+		}
+	}
+}
+
+func TestQuotedFileCompletionKeepsDirectoryCursorAndSuffix(t *testing.T) {
+	cwd := t.TempDir()
+	const dir = "项目\u3000资料"
+	if err := os.Mkdir(filepath.Join(cwd, dir), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cwd, dir, "说明.md"), []byte("quoted snapshot"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	m := newScreen(t.Context(), invocation{
+		App:       App{Env: func(string) string { return "" }},
+		workspace: config.Workspace{CWD: cwd},
+	}, nil, resources.Theme{})
+	m.editor.Focus()
+	const prefix = "查看：@\"项目\u3000资"
+	m.editor.SetValue(prefix + "\"后文\n下一行")
+	m.editor.CursorUp()
+	m.editor.SetCursor(len([]rune(prefix)))
+	m.updateCompletion()
+	m.Update(tea.KeyMsg{Type: tea.KeyTab})
+	if text := m.editor.Value(); text != "查看：@\"项目\u3000资料/\"后文\n下一行" {
+		t.Fatalf("wrong quoted directory: %q", text)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("说")})
+	m.Update(tea.KeyMsg{Type: tea.KeyTab})
+	if text := m.editor.Value(); text != "查看：@\"项目\u3000资料/说明.md\" 后文\n下一行" {
+		t.Fatalf("quoted completion changed text outside the path: %q", text)
+	}
+}

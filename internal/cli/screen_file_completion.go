@@ -8,14 +8,17 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	tea "github.com/charmbracelet/bubbletea"
 )
 
-var fileDraft = regexp.MustCompile(`(?:^|\s)(@(?:"([^"\r\n]*)|((?:[^\s"'\\]|\\[^\r\n])*)))$`)
-var fileDraftTail = regexp.MustCompile(`^(?:[^\s"'\\]|\\[^\r\n])*`)
+var fileDraft = regexp.MustCompile(`(?:^|` + fileReferenceBoundary + `)(@(?:"(` + quotedPathChar + `*)|(` + unquotedPathChar + `*)))$`)
+var fileDraftTail = regexp.MustCompile(`^` + unquotedPathChar + `*`)
+var quotedFileDraftTail = regexp.MustCompile(`^` + quotedPathChar + `*"`)
 var escapeFileReference = strings.NewReplacer(`\`, `\\`, " ", `\ `, "'", `\'`, `"`, `\"`)
+var escapeQuotedFileReference = strings.NewReplacer(`\`, `\\`, `"`, `\"`)
 
 func (m *screen) updateFileCompletion() bool {
 	value := m.editor.Value()
@@ -35,10 +38,8 @@ func (m *screen) updateFileCompletion() bool {
 	end := cursor
 	var query string
 	if match[4] >= 0 {
-		query = line[match[4]:match[5]]
-		if quote := strings.IndexByte(line[cursor:], '"'); quote >= 0 {
-			end += quote + 1
-		}
+		query = escapedQuotedPathChar.ReplaceAllString(line[match[4]:match[5]], "$1")
+		end += len(quotedFileDraftTail.FindString(line[cursor:]))
 	} else {
 		query = escapedPathChar.ReplaceAllString(line[match[6]:match[7]], "$1")
 		end += len(fileDraftTail.FindString(line[cursor:]))
@@ -219,7 +220,14 @@ func (m *screen) applyFileCompletion(path string) {
 	line := lines[row]
 	suffix := line[m.completion.end:]
 	directory := strings.HasSuffix(path, "/")
+	last, _ := utf8.DecodeLastRuneInString(path)
+	quoted := strings.HasPrefix(line[m.completion.start:], `@"`) || unicode.IsSpace(last)
 	replacement := "@" + escapeFileReference.Replace(path)
+	if quoted {
+		// A closing quote also protects trailing filename whitespace from
+		// the editor's whitespace trim when the prompt is sent.
+		replacement = `@"` + escapeQuotedFileReference.Replace(path) + `"`
+	}
 	if !directory {
 		if strings.HasPrefix(suffix, " ") {
 			suffix = suffix[1:]
@@ -232,7 +240,11 @@ func (m *screen) applyFileCompletion(path string) {
 	for m.editor.Line() > row {
 		m.editor.CursorUp()
 	}
-	m.editor.SetCursor(utf8.RuneCountInString(beforeCursor))
+	cursor := utf8.RuneCountInString(beforeCursor)
+	if directory && quoted {
+		cursor-- // Keep searching inside the closing quote.
+	}
+	m.editor.SetCursor(cursor)
 	m.recall, m.draft = len(m.history), ""
 	m.completion = slashCompletion{}
 	if directory {
