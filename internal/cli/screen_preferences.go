@@ -24,15 +24,17 @@ const (
 )
 
 type preferencePicker struct {
-	back     *preferencePicker
-	command  string
-	items    []string
-	values   map[string]string
-	selected int
-	provider string
-	input    textinput.Model
-	scoped   []string
-	resume   *resumeSearch
+	back         *preferencePicker
+	command      string
+	items        []string
+	values       map[string]string
+	selected     int
+	provider     string
+	input        textinput.Model
+	scoped       []string
+	resume       *resumeSearch
+	modelQuery   string
+	modelMatches []string
 }
 
 func (m *screen) openPreference(line string) (tea.Cmd, bool) {
@@ -290,6 +292,13 @@ func (p *preferencePicker) matches() []string {
 	query := strings.ToLower(strings.TrimSpace(p.input.Value()))
 	if query == "" {
 		return p.items
+	}
+	if p.command == "/model" {
+		if query != p.modelQuery {
+			p.modelQuery = query
+			p.modelMatches = rankModelChoices(p.items, p.values, query)
+		}
+		return p.modelMatches
 	}
 	var items []string
 	if p.resume != nil {
