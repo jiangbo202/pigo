@@ -517,7 +517,7 @@ func (j *Journal) validate(rec Record) (position, error) {
 		}
 	case BranchSummary:
 		if strings.TrimSpace(rec.Value) != "" && len(rec.Value) <= maxRecord/2 {
-			if switching && (rec.Parent == j.head || !p.running) {
+			if switching && (rec.Parent == j.head || !p.running || j.leavingDraft(rec.Parent)) {
 				// The destination's in-progress turn is closed by the summary.
 				return position{}, nil
 			}
@@ -526,7 +526,7 @@ func (j *Journal) validate(rec Record) (position, error) {
 			}
 		}
 	case Select:
-		if !p.running && j.checkpoint(rec.Value) {
+		if (!p.running || j.leavingDraft(rec.Value)) && j.checkpoint(rec.Value) {
 			return j.positionAt(rec.Value)
 		}
 

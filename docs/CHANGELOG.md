@@ -2,6 +2,7 @@
 
 ## 未发布
 
+- 修复 `/tree` 选中当前叶节点的用户消息时无法将其带回编辑器的问题。切换分支时，摘要只涵盖离开当前上下文的内容。 [会话操作](usage.md#在终端里工作)
 - 新增 `/changes` 和 `/undo`，以及对应的 `pigo session changes`、`pigo session undo`。持久会话会在 `edit` 和 `write` 执行前保存私有文件检查点。恢复单项改动前先核对文件内容和权限。 [改动审查与撤销](usage.md#审查和撤销改动)
 - 新增 `review`、`read-only` 和 Linux `isolated` 三种 `--permissions` 档位。Linux 隔离模式使用 Bubblewrap 运行 Shell。 [权限档位](usage.md#权限档位)
 - 新增 `pigo doctor`，可检查本地配置与凭据状态，输出脱敏 JSON，并按需探测已授权的扩展。交互任务结束时显示状态、工具统计、耗时和可用的用量估算。 [本地诊断](usage.md#本地诊断)

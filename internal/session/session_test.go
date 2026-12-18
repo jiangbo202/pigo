@@ -486,3 +486,48 @@ func TestCopySessionKeepsOnlySelectedAncestry(t *testing.T) {
 		must(t, copy.Close())
 	}
 }
+
+func TestNavigateTreeRestoresUserLeaf(t *testing.T) {
+	for _, summarize := range []bool{false, true} {
+		t.Run(fmt.Sprintf("summary=%t", summarize), func(t *testing.T) {
+			work, dir := t.TempDir(), t.TempDir()
+			j, err := Create(dir, work)
+			must(t, err)
+			defer j.Close()
+			parent := complete(t, j, "earlier turn", "earlier answer")
+			must(t, (Service{Journal: j}).Begin("edit this leaf", work))
+			leaf := j.Head()
+			messages, err := j.BranchSummaryMessages(leaf)
+			must(t, err)
+			if len(messages) != 1 || messages[0].Blocks[0].Value != "edit this leaf" {
+				t.Fatalf("wrong summary input: %+v", messages)
+			}
+			var draft Draft
+			if summarize {
+				draft, err = j.NavigateWithSummary(leaf, "carried leaf", nil)
+				must(t, err)
+				record := j.nodes[j.Head()]
+				if record.Kind != BranchSummary || record.Parent != parent || record.SwitchFrom != leaf {
+					t.Fatalf("wrong summary position: %+v", record)
+				}
+			} else {
+				draft, err = j.NavigateTree(leaf)
+				must(t, err)
+				if j.Head() != parent {
+					t.Fatalf("navigation stayed at %s, want %s", j.Head(), parent)
+				}
+			}
+			if draft.Text != "edit this leaf" || strings.Contains(transcript(j.Messages()), draft.Text) {
+				t.Fatalf("user leaf should be an editable draft: %+v", draft)
+			}
+			head := j.Head()
+			must(t, j.Close())
+			reopened, err := Open(dir, j.Header.ID)
+			must(t, err)
+			defer reopened.Close()
+			if reopened.Head() != head {
+				t.Fatalf("reopen head = %s, want %s", reopened.Head(), head)
+			}
+		})
+	}
+}

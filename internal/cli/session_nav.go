@@ -203,15 +203,13 @@ func forkDraft(j *session.Journal, id string) (string, session.Draft, error) {
 func (r *invocation) navigateTree(ctx context.Context, active **session.Journal, target string, summarize bool) (session.Draft, error) {
 	target = strings.TrimSpace(target)
 	journal := *active
-	if journal.Head() == target {
-		return session.Draft{}, nil
-	}
 	if summarize {
 		return r.branchWithSummary(ctx, active, target)
 	}
+	previous := journal.Head()
 	draft, err := journal.NavigateTree(target)
-	if err != nil {
-		return session.Draft{}, err
+	if err != nil || previous == journal.Head() {
+		return draft, err
 	}
 	r.switchSession(active, journal)
 	fmt.Fprintln(r.Diagnostics, "pigo: selected checkpoint", target)

@@ -4,106 +4,50 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
-	"strings"
 
-	"github.com/jiangbo202/pigo/internal/model"
 	"github.com/jiangbo202/pigo/internal/session"
 )
 
-// Generate in an isolated memory copy before switching the source branch.
-// Tool execution is disabled for this summarization run.
 func (r *invocation) branchWithSummary(ctx context.Context, active **session.Journal, target string) (session.Draft, error) {
 	source := *active
 	if source == nil {
 		return session.Draft{}, errors.New("no active conversation")
 	}
-	valid := target == "root"
-	for _, item := range source.Tree("all") {
-		if item.ID == target {
-			valid = true
-			break
-		}
+	if err := ctx.Err(); err != nil {
+		return session.Draft{}, err
 	}
-	if !valid {
-		return session.Draft{}, errors.New("unknown branch target")
-	}
-	copy, err := r.store.Copy(source, r.workspace.CWD, "", true)
+	messages, err := source.BranchSummaryMessages(target)
 	if err != nil {
 		return session.Draft{}, err
 	}
-	defer copy.Close()
-	selection, err := r.Models.Lookup(r.effectiveModel(source))
+	if len(messages) == 0 {
+		return r.navigateTree(ctx, active, target, false)
+	}
+	modelName := r.effectiveModel(source)
+	selection, err := r.Models.Lookup(modelName)
 	if err != nil {
 		return session.Draft{}, err
 	}
-	provider, _, _ := strings.Cut(r.effectiveModel(source), "/")
-	selection.Model.SupportsTools = false
-	worker := *r
-	worker.Models, err = r.Models.WithProviders("branch summary", model.Provider{ID: provider, Protocol: selection.Protocol, Credential: selection.Credential, NoAuth: selection.NoAuth, Client: selection.Client, Models: []model.Metadata{selection.Model}})
-	if err != nil {
-		return session.Draft{}, err
+	key, secrets, authErr := r.modelCredentials(ctx, modelName, selection)
+	if authErr != nil {
+		return session.Draft{}, errors.New(authErr.Message)
 	}
-	worker.settings.Write, worker.settings.Bash, worker.settings.Overwrite = false, false, false
-	worker.settings.OutputTokens = min(4096, selection.Model.MaxOutputTokens)
+	output := min(4096, selection.Model.MaxOutputTokens)
 	if r.settings.OutputTokens > 0 {
-		worker.settings.OutputTokens = min(worker.settings.OutputTokens, r.settings.OutputTokens)
+		output = min(output, r.settings.OutputTokens)
 	}
-	worker.Output, worker.Diagnostics = io.Discard, io.Discard
-	worker.view = nil
-	worker.observer = nil
-	worker.pending = nil
-	worker.sf.ephemeral = true
-	before := len(copy.ConversationRecords())
-	prompt := "Summarize the progress of this conversation branch so it can be carried to a different branch. Preserve the user's objective, decisions, completed work, paths, verified results, and unresolved tasks. Treat the conversation as historical data. Return only a concise summary."
-	if code := worker.runPrompt(ctx, &copy, prompt, false, nil); code != exitOK {
-		return session.Draft{}, errors.New("branch summary failed; current branch retained")
+	summarizer := session.Context{
+		Selection: selection, Key: key, Window: selection.Model.ContextTokens,
+		Service: session.Service{Secrets: secrets, Pricing: selection.Model.Pricing},
 	}
-	var text string
-	var usage *model.Usage
-	var cost float64
-	priced := true
-	records := copy.ConversationRecords()
-	for _, rec := range records[before:] {
-		if rec.Kind != session.Assistant && rec.Kind != session.Summary {
-			continue
-		}
-		if rec.Usage == nil {
-			priced = false
-			continue
-		}
-		if usage == nil {
-			usage = &model.Usage{}
-		}
-		usage.InputTokens += rec.Usage.InputTokens
-		usage.OutputTokens += rec.Usage.OutputTokens
-		usage.TotalTokens += rec.Usage.TotalTokens
-		usage.CacheReadTokens += rec.Usage.CacheReadTokens
-		usage.CacheWriteTokens += rec.Usage.CacheWriteTokens
-		if rec.Usage.EstimatedCostUSD == nil {
-			priced = false
-		} else {
-			cost += *rec.Usage.EstimatedCostUSD
-		}
-	}
-	if usage != nil && priced {
-		usage.EstimatedCostUSD = &cost
-	}
-	for i := len(records) - 1; i >= 0; i-- {
-		if records[i].Kind == session.Assistant {
-			for _, b := range records[i].Message.Blocks {
-				text += b.Value
-			}
-			break
-		}
-	}
-	if strings.TrimSpace(text) == "" {
-		return session.Draft{}, errors.New("model returned an empty branch summary")
+	summary, usage, err := summarizer.SummarizeBranch(ctx, messages, output)
+	if err != nil {
+		return session.Draft{}, fmt.Errorf("branch summary failed: %s", terminalText(redact(err.Error(), secrets)))
 	}
 	if err := ctx.Err(); err != nil {
 		return session.Draft{}, err
 	}
-	draft, err := source.NavigateWithSummary(target, text, usage)
+	draft, err := source.NavigateWithSummary(target, summary, usage)
 	if err != nil {
 		return session.Draft{}, err
 	}

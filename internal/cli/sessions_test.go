@@ -9,8 +9,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jiangbo202/pigo/internal/agent"
 	"github.com/jiangbo202/pigo/internal/config"
 	"github.com/jiangbo202/pigo/internal/model"
+	"github.com/jiangbo202/pigo/internal/session"
 )
 
 type testSessionClient struct {
@@ -136,4 +138,67 @@ func contextText(req model.Request) string {
 		}
 	}
 	return text.String()
+}
+
+func TestTreeSummarySendsOnlyAbandonedBranch(t *testing.T) {
+	cwd := t.TempDir()
+	journal := session.NewMemory(cwd)
+	service := session.Service{Journal: journal}
+	complete := func(prompt, reply string) (user, assistant, end string) {
+		t.Helper()
+		if err := service.Begin(prompt, cwd); err != nil {
+			t.Fatal(err)
+		}
+		user = journal.Head()
+		message := model.Message{Role: model.Assistant, Blocks: []model.Block{{Value: reply}}}
+		if err := service.Observe(t.Context(), agent.Event{Type: agent.TurnFinished, Message: &message}); err != nil {
+			t.Fatal(err)
+		}
+		assistant = journal.Head()
+		if err := service.Observe(t.Context(), agent.Event{Type: agent.RunFinished, Status: agent.Succeeded}); err != nil {
+			t.Fatal(err)
+		}
+		return user, assistant, journal.Head()
+	}
+	_, _, common := complete("shared prompt", "shared answer")
+	rightUser, _, _ := complete("destination prompt", "destination answer")
+	if err := journal.Branch(common); err != nil {
+		t.Fatal(err)
+	}
+	leftUser, _, _ := complete("remove this original", "abandoned answer")
+	edit := model.Message{Blocks: []model.Block{{Value: "edited abandoned prompt @missing/path.txt"}}}
+	if err := journal.EditContext(leftUser, &edit); err != nil {
+		t.Fatal(err)
+	}
+	client := &testSessionClient{}
+	registry, err := model.NewRegistry(model.Provider{
+		ID: "fake", Protocol: "fake", NoAuth: true, Client: client,
+		Models: []model.Metadata{{ID: "test", ContextTokens: 4096, MaxOutputTokens: 100, SupportsTools: true}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var draft session.Draft
+	run := invocation{
+		App:      App{Models: registry, DefaultModel: "fake/test", Diagnostics: &bytes.Buffer{}, Env: func(string) string { return "" }},
+		agentDir: t.TempDir(), workspace: config.Workspace{CWD: cwd},
+		restoreDraft: func(got session.Draft, _ bool) { draft = got },
+	}
+	if err := run.changeSessionContext(t.Context(), &journal, "/tree", rightUser+" --summary"); err != nil {
+		t.Fatal(err)
+	}
+	input := contextText(client.last)
+	if client.calls != 1 || len(client.last.Tools) != 0 || !strings.Contains(input, "edited abandoned prompt @missing/path.txt") ||
+		!strings.Contains(input, "abandoned answer") || strings.Contains(input, "remove this original") ||
+		strings.Contains(input, "shared prompt") || strings.Contains(input, "destination prompt") {
+		t.Fatalf("wrong summary request: %d calls, input %q", client.calls, input)
+	}
+	records := journal.ConversationRecords()
+	last := records[len(records)-1]
+	if last.Kind != session.BranchSummary || last.Parent != common || draft.Text != "destination prompt" {
+		t.Fatalf("wrong summary destination: %+v, draft %+v", last, draft)
+	}
+	if err := run.changeSessionContext(t.Context(), &journal, "/tree", journal.Head()+" --summary"); err != nil || client.calls != 1 {
+		t.Fatalf("selecting the current summary should be a no-op: %d calls, err %v", client.calls, err)
+	}
 }

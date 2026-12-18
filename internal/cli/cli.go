@@ -19,7 +19,6 @@ import (
 	"github.com/jiangbo202/pigo/internal/config"
 	"github.com/jiangbo202/pigo/internal/extensions"
 	"github.com/jiangbo202/pigo/internal/model"
-	"github.com/jiangbo202/pigo/internal/model/chatgpt"
 	"github.com/jiangbo202/pigo/internal/resources"
 	"github.com/jiangbo202/pigo/internal/session"
 	"github.com/jiangbo202/pigo/internal/tools"
@@ -420,40 +419,15 @@ func (r *invocation) executePromptInput(ctx context.Context, active **session.Jo
 		}
 	}
 	thinking, fast := r.modelOptions(journal, modelName, selection.Model)
-	credentials, err := config.LoadCredentials(r.agentDir)
-	if err != nil {
-		return newRunError(exitUsage, err)
-	}
-	provider, _, _ := strings.Cut(modelName, "/")
-	var key string
-	switch {
-	case selection.NoAuth:
-	case selection.Protocol == chatgpt.Protocol:
-		tokens, err := r.chatGPTToken(ctx)
-		if err != nil {
-			if errors.Is(err, context.Canceled) {
-				return newRunError(exitCanceled, errors.New("request canceled"))
-			}
-			return newRunError(exitRun, err)
-		}
-		key = tokens.Access
-	default:
-		key, err = r.resolveAPIKey(ctx, credentials[provider], selection.Credential)
-		if err != nil {
-			if errors.Is(err, context.Canceled) {
-				return newRunError(exitCanceled, errors.New("request canceled"))
-			}
-			return newRunError(exitRun, fmt.Errorf("%w for %s. Re-enter the command with /login %s or restart Pigo", err, provider, provider))
-		}
-	}
-	secrets := r.runSecrets(key, selection.Credential, credentials)
-	if r.report != nil {
+	key, secrets, authErr := r.modelCredentials(ctx, modelName, selection)
+	if r.report != nil && secrets != nil {
 		r.report.Model = diagnosticModel(modelName, secrets)
 		r.report.Protocol = diagnosticModel(selection.Protocol, nil)
 	}
-	if key == "" && !selection.NoAuth {
-		return newRunError(exitUsage, fmt.Errorf("set %s to use model %s or run /login %s in the interactive terminal", selection.Credential, modelName, provider))
+	if authErr != nil {
+		return authErr
 	}
+	provider, _, _ := strings.Cut(modelName, "/")
 	failRun := func(err error) *RunError {
 		switch {
 		case errors.Is(err, context.Canceled):

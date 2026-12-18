@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"strings"
@@ -12,6 +13,8 @@ import (
 	"time"
 
 	"github.com/jiangbo202/pigo/internal/config"
+	"github.com/jiangbo202/pigo/internal/model"
+	"github.com/jiangbo202/pigo/internal/model/chatgpt"
 )
 
 var errCredentialCommand = errors.New("stored key did not resolve")
@@ -25,6 +28,40 @@ type credentialCommandResult struct {
 type credentialCommands struct {
 	mu      sync.Mutex
 	results map[string]*credentialCommandResult
+}
+
+func (r invocation) modelCredentials(ctx context.Context, modelName string, selection model.Selection) (string, []string, *RunError) {
+	credentials, err := config.LoadCredentials(r.agentDir)
+	if err != nil {
+		return "", nil, newRunError(exitUsage, err)
+	}
+	provider, _, _ := strings.Cut(modelName, "/")
+	var key string
+	switch {
+	case selection.NoAuth:
+	case selection.Protocol == chatgpt.Protocol:
+		tokens, err := r.chatGPTToken(ctx)
+		if err != nil {
+			if errors.Is(err, context.Canceled) {
+				return "", nil, newRunError(exitCanceled, errors.New("request canceled"))
+			}
+			return "", nil, newRunError(exitRun, err)
+		}
+		key = tokens.Access
+	default:
+		key, err = r.resolveAPIKey(ctx, credentials[provider], selection.Credential)
+		if err != nil {
+			if errors.Is(err, context.Canceled) {
+				return "", nil, newRunError(exitCanceled, errors.New("request canceled"))
+			}
+			return "", nil, newRunError(exitRun, fmt.Errorf("%w for %s. Re-enter the command with /login %s or restart Pigo", err, provider, provider))
+		}
+	}
+	secrets := r.runSecrets(key, selection.Credential, credentials)
+	if key == "" && !selection.NoAuth {
+		return "", secrets, newRunError(exitUsage, fmt.Errorf("set %s to use model %s or run /login %s in the interactive terminal", selection.Credential, modelName, provider))
+	}
+	return key, secrets, nil
 }
 
 func (r invocation) resolveAPIKey(ctx context.Context, stored, variable string) (string, error) {

@@ -103,7 +103,7 @@ func (d Draft) Empty() bool { return d.Text == "" && len(d.Images) == 0 }
 // NavigateTree switches to an entry, or to its parent when editing a user message.
 func (j *Journal) NavigateTree(id string) (Draft, error) {
 	target, draft, err := j.navigationTarget(id)
-	if err != nil || id == j.head {
+	if err != nil || target == j.head {
 		return draft, err
 	}
 	return draft, j.selectBranch(target)
@@ -112,7 +112,7 @@ func (j *Journal) NavigateTree(id string) (Draft, error) {
 // NavigateWithSummary commits both the switch and the summary in one record.
 func (j *Journal) NavigateWithSummary(id, text string, usage *model.Usage) (Draft, error) {
 	target, draft, err := j.navigationTarget(id)
-	if err != nil || id == j.head {
+	if err != nil || target == j.head {
 		return draft, err
 	}
 	rec := Record{Kind: BranchSummary, Parent: target, SwitchFrom: j.head, TargetID: j.head, Value: text, Usage: usage}
@@ -124,10 +124,39 @@ func (j *Journal) navigationTarget(id string) (string, Draft, error) {
 		return "", Draft{}, errors.New("choose a message or checkpoint ID from /tree, or root")
 	}
 	kind := j.nodes[id].Kind
-	if id != j.head && (kind == User || kind == Steering) {
+	if kind == User || kind == Steering {
 		return j.ForkPoint(id)
 	}
 	return id, Draft{}, nil
+}
+
+// BranchSummaryMessages projects only the active branch after its common
+// ancestor with the resolved destination. Apply context edits and pair tool
+// results before cutting the branch so boundary records retain their meaning.
+func (j *Journal) BranchSummaryMessages(id string) ([]model.Message, error) {
+	target, _, err := j.navigationTarget(id)
+	if err != nil || target == j.head {
+		return nil, err
+	}
+	chain := j.chain()
+	positions := make(map[string]int, len(chain))
+	for i, record := range chain {
+		positions[record.ID] = i + 1
+	}
+	for target != rootID && positions[target] == 0 {
+		target = j.nodes[target].Parent
+	}
+	start := positions[target]
+	var summary *Compaction
+	if compacted, through := latestSummary(chain); compacted != nil && positions[compacted.From] > start {
+		summary, start = compacted, through+1
+	}
+	return project(contextRecords(chain)[start:], summary), nil
+}
+
+func (j *Journal) leavingDraft(target string) bool {
+	leaf := j.nodes[j.head]
+	return (leaf.Kind == User || leaf.Kind == Steering) && leaf.Parent == target
 }
 
 // ForkPoint returns the position before a selected user message and its draft.
