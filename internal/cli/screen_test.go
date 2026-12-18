@@ -2,9 +2,11 @@ package cli
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
+	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 
@@ -384,5 +386,112 @@ func TestRegularViewUpdatesCachedTailWhenOutputArrives(t *testing.T) {
 	m.Update(screenOutput{text: " with more text", markdown: true})
 	if view := m.View(); !strings.Contains(view, "first streamed reply with more text") {
 		t.Fatalf("new output did not replace the cached rows: %q", view)
+	}
+}
+
+func TestTranscriptFrameReusesHistoryAndMatchesFullRender(t *testing.T) {
+	var log transcriptLog
+	log.append(screenOutput{text: "历史消息\n", panel: userPanel})
+	log.append(screenOutput{text: strings.Repeat("工具输出和中文文件名。\n", 18), panel: commandOKPanel})
+	log.append(screenOutput{text: "\n**正在生成**", markdown: true})
+
+	check := func(width int, source bool) transcriptFrame {
+		t.Helper()
+		frame := log.renderFrame(width, true, source, false, nil)
+		var layout transcriptLayout
+		full := log.renderLayout(width, true, source, false, true, &layout)
+		rows := strings.Split(full, "\n")
+		if frame.len() != len(rows) {
+			t.Fatalf("frame has %d rows, full render has %d", frame.len(), len(rows))
+		}
+		for i, row := range rows {
+			if frame.row(i) != row {
+				t.Fatalf("row %d differs: %q vs %q", i, frame.row(i), row)
+			}
+		}
+		p := transcriptViewport{Width: width, Height: 12}
+		p.setFrame(frame)
+		reference := viewport.New(width, p.Height)
+		reference.SetContent(full)
+		for _, offset := range []int{0, 5, len(rows) - 1} {
+			p.SetYOffset(offset)
+			reference.SetYOffset(offset)
+			if got, want := p.View(), reference.View(); got != want {
+				t.Fatalf("viewport at %d: got %q, want %q", p.YOffset, got, want)
+			}
+		}
+		plain := strings.Split(strings.Trim(ansi.Strip(full), "\n"), "\n")
+		plain = plain[max(0, len(plain)-10):]
+		for i, row := range plain {
+			plain[i] = ansi.Truncate(row, width, "…")
+		}
+		if got := frame.plainTail(width, 10); strings.Join(got, "\n") != strings.Join(plain, "\n") {
+			t.Fatalf("plain tail differs: %q vs %q", got, plain)
+		}
+		return frame
+	}
+	before := check(80, false)
+	log.append(screenOutput{text: " 输出更新\n\n", markdown: true})
+	after := check(80, false)
+	if len(before.prefix) == 0 || len(after.prefix) != len(before.prefix) || &before.prefix[0] != &after.prefix[0] {
+		t.Fatal("a streamed reply rebuilt unchanged historical rows")
+	}
+	check(41, true)
+	log.append(screenOutput{text: strings.Repeat("移出旧历史\n", screenScrollback/len("移出旧历史\n")), panel: commandPanel})
+	log.append(screenOutput{text: "最新输出\n", markdown: true})
+	if frame := check(41, true); strings.Contains(frame.row(0), "历史消息") {
+		t.Fatal("the frame retained an evicted history row")
+	}
+}
+
+func TestFullscreenResizeKeepsReadingPosition(t *testing.T) {
+	m := newScreen(t.Context(), invocation{App: App{Env: func(string) string { return "1" }}}, nil, resources.Theme{})
+	resize := func(width, height int) { m.Update(tea.WindowSizeMsg{Width: width, Height: height}) }
+	resize(120, 20)
+	for i := range 40 {
+		m.log.append(screenOutput{panel: userPanel, text: fmt.Sprintf("消息%02d %s\n", i, strings.Repeat("中文", 16))})
+	}
+	m.refresh(false)
+	m.pager.SetYOffset(20)
+	top := func() string { return strings.SplitN(m.pager.View(), "\n", 2)[0] }
+	for _, width := range []int{120, 45, 77, 120} {
+		resize(width, 20)
+		if !strings.Contains(top(), "消息20") {
+			t.Fatalf("width %d moved away from message 20: %q", width, top())
+		}
+	}
+	resize(120, 120)
+	if !m.pager.AtBottom() || m.followingLatest() {
+		t.Fatal("a resize that exposes the end should preserve the reader's anchor")
+	}
+	resize(120, 20)
+	if !strings.Contains(top(), "消息20") {
+		t.Fatalf("restoring the height moved away from message 20: %q", top())
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlEnd})
+	resize(45, 20)
+	if !m.followingLatest() {
+		t.Fatal("resizing after Ctrl+End should keep following the latest message")
+	}
+}
+
+func TestTranscriptAnchorWithinWrappedRows(t *testing.T) {
+	for _, panel := range []transcriptPanel{noPanel, userPanel, commandOKPanel} {
+		var log transcriptLog
+		log.append(screenOutput{panel: panel, text: "甲甲甲甲甲甲甲甲甲甲乙乙乙乙乙乙乙乙乙乙\n\n\n后续\n"})
+		var narrow, wide transcriptLayout
+		log.renderLayout(12, true, false, false, true, &narrow)
+		log.renderLayout(24, true, false, false, true, &wide)
+		for row := range narrow.spans[0].lines {
+			anchor := narrow.anchorAt(row)
+			mapped, ok := wide.rowOf(anchor)
+			if !ok {
+				t.Fatalf("panel %d lost anchor at row %d", panel, row)
+			}
+			back, ok := narrow.rowOf(anchor)
+			if !ok || back != row {
+				t.Fatalf("panel %d row %d mapped to %d and back to %d", panel, row, mapped, back)
+			}
+		}
 	}
 }

@@ -13,7 +13,6 @@ import (
 
 	"github.com/charmbracelet/bubbles/cursor"
 	"github.com/charmbracelet/bubbles/textarea"
-	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 
@@ -37,7 +36,8 @@ type screen struct {
 	theme                 resources.Theme
 	color                 bool
 	editor                textarea.Model
-	pager                 viewport.Model
+	pager                 transcriptViewport
+	resizeAnchor          *transcriptAnchor
 	width                 int
 	height                int
 	rows                  int
@@ -195,7 +195,7 @@ func newScreen(ctx context.Context, run invocation, active *session.Journal, the
 	m := &screen{
 		ctx: ctx, run: run, active: active, model: run.effectiveModel(active), regular: run.settings.TUIMode == "regular",
 		theme: theme, color: color, editor: editor, hideThinking: run.settings.HideThinkingBlock,
-		pager: viewport.New(80, 18), updates: make(chan tea.Msg, 64),
+		pager: transcriptViewport{Width: 80, Height: 18}, updates: make(chan tea.Msg, 64),
 	}
 	m.extensionStatusIDs = statusExtensions(run.resources)
 	m.resetExtensionTaskNotice()
@@ -227,7 +227,13 @@ func (m *screen) Init() tea.Cmd {
 }
 
 func (m *screen) resize(width, height int) {
-	follow := m.pager.AtBottom()
+	follow := m.followingLatest()
+	anchor := m.resizeAnchor
+	if !m.regular && !follow && anchor == nil {
+		var previous transcriptLayout
+		m.log.renderLayout(m.pager.Width, m.color, m.sourceMode, m.hideThinking, true, &previous)
+		anchor = previous.anchorAt(m.pager.YOffset)
+	}
 	m.width, m.height = max(1, width), max(1, height)
 	reserved := 4
 	if m.height >= statusMinRows {
@@ -241,7 +247,16 @@ func (m *screen) resize(width, height int) {
 	if m.height <= 5 {
 		m.pager.Height = max(1, m.height-2)
 	}
-	m.refresh(follow)
+	if anchor == nil {
+		m.refresh(follow)
+		return
+	}
+	var layout transcriptLayout
+	m.refreshLayout(false, &layout)
+	if row, ok := layout.rowOf(anchor); ok {
+		m.pager.SetYOffset(row)
+		m.resizeAnchor = anchor
+	}
 }
 
 func (m *screen) toggleThinking() {
@@ -254,10 +269,24 @@ func (m *screen) toggleThinking() {
 		m.copyStatus = "Thinking blocks: visible"
 	}
 	m.run.settings.HideThinkingBlock = m.hideThinking
-	m.refresh(m.pager.AtBottom())
+	m.refresh(m.followingLatest())
+}
+
+func (m *screen) followingLatest() bool {
+	return m.resizeAnchor == nil && m.pager.AtBottom()
+}
+
+func (m *screen) latest() {
+	m.resizeAnchor = nil
+	m.pager.GotoBottom()
 }
 
 func (m *screen) refresh(follow bool) {
+	m.refreshLayout(follow, nil)
+}
+
+func (m *screen) refreshLayout(follow bool, layout *transcriptLayout) {
+	m.resizeAnchor = nil
 	mode := terminalPreviewMode(m.run.Env)
 	if m.run.settings.ImagePreview == "color" {
 		mode = colorImagePreview
@@ -278,7 +307,7 @@ func (m *screen) refresh(follow bool) {
 	}
 	m.pager.MouseWheelDelta = max(1, m.run.settings.WheelLines)
 
-	m.pager.SetContent(m.log.render(m.pager.Width, m.color, m.sourceMode, m.hideThinking, true))
+	m.pager.setFrame(m.log.renderFrame(m.pager.Width, m.color, m.sourceMode, m.hideThinking, layout))
 	if follow {
 		m.pager.GotoBottom()
 	} else {
@@ -466,12 +495,16 @@ func (m *screen) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if msg.Y == m.pager.Height+2 {
 				button, start := m.latestButton(width)
 				if button != "" && msg.X >= start && msg.X < start+ansi.StringWidth(button) {
-					m.pager.GotoBottom()
+					m.latest()
 					return m, nil
 				}
 			}
 		}
-		m.pager, _ = m.pager.Update(msg)
+		offset := m.pager.YOffset
+		m.pager.scrollMouse(msg)
+		if m.pager.YOffset != offset || msg.Button == tea.MouseButtonWheelDown {
+			m.resizeAnchor = nil
+		}
 	case clipboardImageResult:
 		return m, m.finishImagePaste(msg)
 	case openImageResult:
@@ -510,7 +543,7 @@ func (m *screen) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, m.nextUpdate
 	case screenOutput:
-		follow := m.pager.AtBottom()
+		follow := m.followingLatest()
 		m.log.append(msg)
 		if msg.help {
 			m.refresh(true)
@@ -539,7 +572,7 @@ func (m *screen) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case confirmation:
 		if !m.canceling {
 			m.review = &msg
-			m.pager.GotoBottom()
+			m.latest()
 		}
 		return m, m.nextUpdate
 	case screenDone:
@@ -619,11 +652,16 @@ func (m *screen) key(msg tea.KeyMsg) tea.Cmd {
 	}
 
 	switch msg.String() {
-	case "pgup", "pgdown":
-		m.pager, _ = m.pager.Update(msg)
+	case "pgup":
+		m.resizeAnchor = nil
+		m.pager.SetYOffset(m.pager.YOffset - m.pager.Height)
+		return nil
+	case "pgdown":
+		m.resizeAnchor = nil
+		m.pager.SetYOffset(m.pager.YOffset + m.pager.Height)
 		return nil
 	case "ctrl+end":
-		m.pager.GotoBottom()
+		m.latest()
 		return nil
 	case "ctrl+c":
 		if m.cancel != nil {

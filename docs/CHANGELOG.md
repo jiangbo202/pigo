@@ -2,6 +2,7 @@
 
 ## 未发布
 
+- 全屏模式调整窗口大小时保留当前阅读位置。全屏和普通模式流式刷新时复用已排版的历史行，减少长会话的刷新耗时和内存分配。
 - 修复 `/tree` 选中当前叶节点的用户消息时无法将其带回编辑器的问题。切换分支时，摘要只涵盖离开当前上下文的内容。 [会话操作](usage.md#在终端里工作)
 - 新增 `/changes` 和 `/undo`，以及对应的 `pigo session changes`、`pigo session undo`。持久会话会在 `edit` 和 `write` 执行前保存私有文件检查点。恢复单项改动前先核对文件内容和权限。 [改动审查与撤销](usage.md#审查和撤销改动)
 - 新增 `review`、`read-only` 和 Linux `isolated` 三种 `--permissions` 档位。Linux 隔离模式使用 Bubblewrap 运行 Shell。 [权限档位](usage.md#权限档位)

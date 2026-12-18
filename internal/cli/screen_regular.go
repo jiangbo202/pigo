@@ -38,17 +38,28 @@ func (m *screen) regularView() string {
 	if count := min(available-len(menu), 10); count > 0 && len(m.log.chunks) > 0 {
 		if m.regularTail == nil {
 			// Editor updates reuse the transcript rows until refresh invalidates them.
-			text := m.log.render(width, m.color, m.sourceMode, m.hideThinking, true)
-			tail := strings.Split(strings.Trim(ansi.Strip(text), "\n"), "\n")
-			tail = tail[max(0, len(tail)-10):]
-			m.regularTail = make([]string, len(tail))
-			for i, line := range tail {
-				m.regularTail[i] = strings.Clone(ansi.Truncate(line, width, "…"))
-			}
+			frame := m.log.renderFrame(width, m.color, m.sourceMode, m.hideThinking, nil)
+			m.regularTail = frame.plainTail(width, 10)
 		}
 		lines = append(lines, m.regularTail[max(0, len(m.regularTail)-count):]...)
 	}
 	lines = append(lines, menu...)
 	lines = append(lines, m.editor.View(), status)
 	return strings.Join(lines, "\n")
+}
+
+func (f transcriptFrame) plainTail(width, limit int) []string {
+	start, end := 0, f.len()
+	for start < end && ansi.Strip(f.row(start)) == "" {
+		start++
+	}
+	for end > start && ansi.Strip(f.row(end-1)) == "" {
+		end--
+	}
+	start = max(start, end-limit)
+	lines := make([]string, end-start)
+	for i := range lines {
+		lines[i] = strings.Clone(ansi.Truncate(ansi.Strip(f.row(start+i)), width, "…"))
+	}
+	return lines
 }

@@ -36,7 +36,8 @@ type transcriptRenderOptions struct {
 type transcriptPrefix struct {
 	options transcriptRenderOptions
 	chunks  int
-	text    string
+	rows    []string
+	bytes   int
 }
 
 type transcriptLog struct {
@@ -119,6 +120,23 @@ func imageOutput(block model.Block) screenOutput {
 }
 
 func (l *transcriptLog) render(width int, color, source, hideThinking, includePrivate bool) string {
+	return l.renderLayout(width, color, source, hideThinking, includePrivate, nil)
+}
+
+func (l *transcriptLog) renderLayout(width int, color, source, hideThinking, includePrivate bool, layout *transcriptLayout) string {
+	prefix, tail := l.renderParts(width, color, source, hideThinking, includePrivate, layout)
+	if len(prefix) == 0 {
+		return tail
+	}
+	return strings.Join(prefix, "\n") + "\n" + tail
+}
+
+func (l *transcriptLog) renderFrame(width int, color, source, hideThinking bool, layout *transcriptLayout) transcriptFrame {
+	prefix, tail := l.renderParts(width, color, source, hideThinking, true, layout)
+	return transcriptFrame{prefix: prefix, tail: strings.Split(tail, "\n")}
+}
+
+func (l *transcriptLog) renderParts(width int, color, source, hideThinking, includePrivate bool, layout *transcriptLayout) ([]string, string) {
 	if !source && (l.renderer == nil || l.width != width || l.color != color) {
 		l.width, l.color = width, color
 		l.renderer = newMarkdownRenderer(width, color)
@@ -129,14 +147,15 @@ func (l *transcriptLog) render(width int, color, source, hideThinking, includePr
 		}
 	}
 	start, cacheThrough := 0, -1
-	var prefix string
+	var prefix transcriptPrefix
 	options := transcriptRenderOptions{
 		width: width, color: color, source: source, hideThinking: hideThinking,
 		imageMode: l.imageMode, previewWidth: l.previewWidth, previewOff: l.previewOff,
 	}
-	if includePrivate {
+	if includePrivate && layout == nil {
 		if l.prefix.options == options {
-			start, prefix = l.prefix.chunks, l.prefix.text
+			prefix = l.prefix
+			start = prefix.chunks
 		}
 		// A panel, help block or image flushes the preceding wrapped text.
 		// Keep the final chunk outside the cache because streaming can extend it.
@@ -149,15 +168,25 @@ func (l *transcriptLog) render(width int, color, source, hideThinking, includePr
 		}
 	}
 	var output, text strings.Builder
+	textChunk := 0
 	flushText := func() {
+		if text.Len() == 0 {
+			return
+		}
+		if layout != nil {
+			layout.start(textChunk, noPanel, output.String())
+		}
 		output.WriteString(ansi.Wrap(strings.ReplaceAll(text.String(), "\t", "    "), width, ""))
 		text.Reset()
 	}
 	for i := start; i < len(l.chunks); i++ {
-		if i == cacheThrough+1 && cacheThrough >= 0 && len(prefix)+output.Len() <= maxTranscriptPrefixBytes {
-			prefix += output.String()
-			l.prefix = transcriptPrefix{options: options, chunks: i, text: prefix}
-			output.Reset()
+		if i == cacheThrough+1 && cacheThrough >= 0 && prefix.bytes+output.Len() <= maxTranscriptPrefixBytes {
+			// A cache boundary must end at a complete terminal row.
+			if rows, complete := strings.CutSuffix(output.String(), "\n"); complete {
+				prefix = transcriptPrefix{options: options, chunks: i, rows: append(prefix.rows, strings.Split(rows, "\n")...), bytes: prefix.bytes + output.Len()}
+				l.prefix = prefix
+				output.Reset()
+			}
 		}
 		part := &l.chunks[i]
 		if part.private && !includePrivate {
@@ -165,7 +194,15 @@ func (l *transcriptLog) render(width int, color, source, hideThinking, includePr
 		}
 		if part.historyMatch {
 			flushText()
-			l.matchLine = strings.Count(prefix, "\n") + strings.Count(output.String(), "\n")
+			l.matchLine = len(prefix.rows) + strings.Count(output.String(), "\n")
+		}
+		if layout != nil && (part.image != nil || part.help || part.panel != noPanel) {
+			flushText()
+			panel := part.panel
+			if width <= 2 {
+				panel = noPanel
+			}
+			layout.start(i, panel, output.String())
 		}
 		if part.image != nil {
 			flushText()
@@ -198,6 +235,9 @@ func (l *transcriptLog) render(width int, color, source, hideThinking, includePr
 			flushText()
 			renderPanel(&output, part.text, width, color, part.panel)
 			continue
+		}
+		if text.Len() == 0 {
+			textChunk = i
 		}
 		if part.thinking {
 			value := strings.TrimRight(part.text, "\n")
@@ -239,7 +279,10 @@ func (l *transcriptLog) render(width int, color, source, hideThinking, includePr
 		text.WriteString(part.rendered)
 	}
 	flushText()
-	return prefix + output.String()
+	if layout != nil {
+		layout.start(-1, noPanel, output.String())
+	}
+	return prefix.rows, output.String()
 }
 
 func renderPanel(output *strings.Builder, value string, width int, color bool, panel transcriptPanel) {
@@ -327,7 +370,7 @@ type copyReplyResult string
 func (m *screen) toggleSource() {
 	m.sourceMode = !m.sourceMode
 	m.copyStatus = ""
-	m.refresh(m.pager.AtBottom())
+	m.refresh(m.followingLatest())
 }
 
 func (m *screen) sourceButton(width int) string {
