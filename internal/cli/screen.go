@@ -35,7 +35,7 @@ type screen struct {
 	stats                 screenStats
 	theme                 resources.Theme
 	color                 bool
-	editor                textarea.Model
+	editor                promptEditor
 	pager                 transcriptViewport
 	resizeAnchor          *transcriptAnchor
 	width                 int
@@ -168,7 +168,7 @@ func (r *invocation) interactScreen(parent context.Context, journal **session.Jo
 }
 
 func newScreen(ctx context.Context, run invocation, active *session.Journal, theme resources.Theme) *screen {
-	editor := textarea.New()
+	editor := promptEditor{Model: textarea.New()}
 	editor.Cursor.SetMode(cursor.CursorStatic)
 	editor.Prompt = "› "
 	editor.ShowLineNumbers = false
@@ -758,8 +758,7 @@ func (m *screen) key(msg tea.KeyMsg) tea.Cmd {
 
 func (m *screen) updateEditor(msg tea.Msg) tea.Cmd {
 	before, line, position := m.editor.Value(), m.editor.Line(), m.editor.LineInfo()
-	var cmd tea.Cmd
-	m.editor, cmd = m.editor.Update(msg)
+	cmd := m.editor.Update(msg)
 	if after := m.editor.Value(); after != before {
 		if m.recall < len(m.history) {
 			m.recall, m.draft = len(m.history), ""

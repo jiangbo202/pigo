@@ -237,14 +237,11 @@ func (m *screen) applyFileCompletion(path string) {
 	beforeCursor := line[:m.completion.start] + replacement
 	lines[row] = beforeCursor + suffix
 	m.editor.SetValue(strings.Join(lines, "\n"))
-	for m.editor.Line() > row {
-		m.editor.CursorUp()
-	}
 	cursor := utf8.RuneCountInString(beforeCursor)
 	if directory && quoted {
 		cursor-- // Keep searching inside the closing quote.
 	}
-	m.editor.SetCursor(cursor)
+	m.editor.SetPosition(row, cursor)
 	m.recall, m.draft = len(m.history), ""
 	m.completion = slashCompletion{}
 	if directory {
