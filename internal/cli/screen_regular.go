@@ -37,15 +37,19 @@ func (m *screen) regularView() string {
 	var lines []string
 	if count := min(available-len(menu), 10); count > 0 && len(m.log.chunks) > 0 {
 		if m.regularTail == nil {
-			// Editor updates reuse the transcript rows until refresh invalidates them.
-			frame := m.log.renderFrame(width, m.color, m.sourceMode, m.hideThinking, nil)
-			m.regularTail = frame.plainTail(width, 10)
+			m.renderRegularTail()
 		}
 		lines = append(lines, m.regularTail[max(0, len(m.regularTail)-count):]...)
 	}
 	lines = append(lines, menu...)
 	lines = append(lines, m.editor.View(), status)
 	return strings.Join(lines, "\n")
+}
+
+func (m *screen) renderRegularTail() {
+	width := max(1, m.width-1)
+	frame := m.log.renderFrame(width, m.color, m.sourceMode, m.hideThinking, nil)
+	m.regularTail = frame.plainTail(width, 10)
 }
 
 func (f transcriptFrame) plainTail(width, limit int) []string {

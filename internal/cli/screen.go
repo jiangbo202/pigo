@@ -42,6 +42,7 @@ type screen struct {
 	height                int
 	rows                  int
 	log                   transcriptLog
+	streamFrames          streamFrames
 	regularTail           []string
 	primaryHistory        string
 	sourceMode            bool
@@ -279,6 +280,7 @@ func (m *screen) refresh(follow bool) {
 }
 
 func (m *screen) refreshLayout(follow bool, layout *transcriptLayout) {
+	m.streamFrames.pending = nil
 	m.resizeAnchor = nil
 	mode := terminalPreviewMode(m.run.Env)
 	if m.run.settings.ImagePreview == "color" {
@@ -535,6 +537,11 @@ func (m *screen) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.copyStatus = "Search match is no longer on the active branch"
 		}
 		return m, m.nextUpdate
+	case *streamFrameTick:
+		if msg == m.streamFrames.pending {
+			m.renderStreamFrame()
+		}
+		return m, nil
 	case screenOutput:
 		follow := m.followingLatest()
 		m.log.append(msg)
@@ -546,12 +553,14 @@ func (m *screen) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, m.nextUpdate
 		}
-		// Render once for a burst of stream fragments.
+		throttle := m.cancel != nil && msg.streamFragment()
+		// Drain fragments already queued before deciding when to render.
 		for range cap(m.updates) {
 			select {
 			case next := <-m.updates:
 				if chunk, ok := next.(screenOutput); ok {
 					m.log.append(chunk)
+					throttle = throttle && chunk.streamFragment()
 					continue
 				}
 				m.refresh(follow)
@@ -560,15 +569,27 @@ func (m *screen) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			break
 		}
+		if throttle {
+			if timer := m.scheduleStreamFrame(time.Now()); timer != nil {
+				return m, tea.Batch(m.nextUpdate, timer)
+			}
+			return m, m.nextUpdate
+		}
 		m.refresh(follow)
 		return m, m.nextUpdate
 	case confirmation:
 		if !m.canceling {
+			if m.streamFrames.pending != nil {
+				m.refresh(true)
+			}
 			m.review = &msg
 			m.latest()
 		}
 		return m, m.nextUpdate
 	case screenDone:
+		if m.streamFrames.pending != nil && !m.regular {
+			m.refresh(m.followingLatest())
+		}
 		if m.regular && !msg.flushed {
 			text := m.regularTranscript()
 			return m, tea.Sequence(tea.Println(text), func() tea.Msg { return screenDone{flushed: true} })
@@ -914,6 +935,7 @@ func (m *screen) start(dispatch func(*invocation, **session.Journal) (task, bool
 
 func (m *screen) startWithHistoryFocus(dispatch func(*invocation, **session.Journal) (task, bool), private bool, focus *session.SearchHit) tea.Cmd {
 	ctx, cancel := context.WithCancel(m.ctx)
+	m.streamFrames = streamFrames{}
 	m.cancel = cancel
 	m.result = make(chan screenResult, 1)
 	result := m.result
