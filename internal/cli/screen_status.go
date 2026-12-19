@@ -36,8 +36,9 @@ func (r invocation) screenStats(journal *session.Journal, name string) screenSta
 		}
 	}
 	if journal != nil {
-		stats.total, stats.latest, stats.reported = journal.Usage()
-		stats.costUSD, stats.costPartial, stats.costKnown = journal.EstimatedCost()
+		usage := journal.UsageSummary()
+		stats.total, stats.latest, stats.reported = usage.Total, usage.Latest, usage.Recorded
+		stats.costUSD, stats.costPartial, stats.costKnown = usage.CostUSD, usage.CostPartial, usage.CostKnown
 		messages := journal.Messages()
 		if len(messages) != 0 {
 			stats.contextUsed = session.Estimate(model.Request{Messages: messages})
@@ -94,7 +95,7 @@ func (m *screen) statusBar(width int) string {
 	}
 
 	if stats.costKnown {
-		parts = append(parts, m.style(estimatedCostLabel(stats.costUSD, stats.costPartial), "yellow"))
+		parts = append(parts, m.style(session.FormatEstimatedCost(stats.costUSD, stats.costPartial), "yellow"))
 	}
 	left := strings.Join(parts, " ")
 	right := m.style(terminalText(m.model), m.theme.Prompt)
@@ -154,15 +155,4 @@ func shellArg(value string) string {
 		return value
 	}
 	return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'"
-}
-
-func estimatedCostLabel(cost float64, partial bool) string {
-	label := fmt.Sprintf("~$%.4f", cost)
-	if cost > 0 && cost < .0001 {
-		label = "<$0.0001"
-	}
-	if partial {
-		label += " (partial)"
-	}
-	return label
 }

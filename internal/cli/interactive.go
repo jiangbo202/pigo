@@ -262,11 +262,18 @@ func (r *invocation) interactiveCommand(active **session.Journal, line string) (
 					if name := (*active).Name(); name != "" {
 						fmt.Fprintln(r.Diagnostics, "Name:", terminalText(name))
 					}
-					if cost, partial, known := (*active).EstimatedCost(); known {
-						fmt.Fprintln(r.Diagnostics, "Estimated token cost:", estimatedCostLabel(cost, partial))
+					usage := (*active).UsageSummary()
+					if usage.Recorded {
+						fmt.Fprintf(r.Diagnostics, "Tokens: %d total · %d input (including cache) · %d output\n", usage.Total.TotalTokens, usage.Total.InputTokens, usage.Total.OutputTokens)
+						if usage.Total.CacheReported {
+							fmt.Fprintf(r.Diagnostics, "Cache tokens: %d read · %d written\n", usage.Total.CacheReadTokens, usage.Total.CacheWriteTokens)
+						} else {
+							fmt.Fprintln(r.Diagnostics, "Cache tokens: unavailable")
+						}
 					} else {
-						fmt.Fprintln(r.Diagnostics, "Estimated token cost: unavailable")
+						fmt.Fprintln(r.Diagnostics, "Tokens: unavailable")
 					}
+					fmt.Fprintln(r.Diagnostics, "Estimated token cost:", usage.CostLabel())
 				}
 			case "/changes":
 				if err := printChanges(r.Output, *active, strings.Fields(arg)); err != nil {

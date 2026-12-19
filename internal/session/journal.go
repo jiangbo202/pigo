@@ -628,32 +628,6 @@ func (j *Journal) chain() []Record {
 	return chain
 }
 
-// Usage reports cumulative recorded usage for the session and the latest turn
-// on the active branch. Journals written before usage was stored are readable.
-func (j *Journal) Usage() (total, latest model.Usage, recorded bool) {
-	for _, rec := range j.entries {
-		if rec.Usage != nil && (rec.Kind == Assistant || rec.Kind == Summary || rec.Kind == BranchSummary) {
-			recorded = true
-			total.InputTokens += rec.Usage.InputTokens
-			total.OutputTokens += rec.Usage.OutputTokens
-			total.TotalTokens += rec.Usage.TotalTokens
-			total.CacheReadTokens += rec.Usage.CacheReadTokens
-			total.CacheWriteTokens += rec.Usage.CacheWriteTokens
-		}
-	}
-	for id := j.head; id != rootID; {
-		rec := j.nodes[id]
-		if rec.Kind == Assistant {
-			if rec.Usage != nil {
-				latest = *rec.Usage
-			}
-			break
-		}
-		id = rec.Parent
-	}
-	return total, latest, recorded
-}
-
 func validSessionName(name string) bool {
 	return name == strings.TrimSpace(name) && name != "" && utf8.RuneCountInString(name) <= 120 &&
 		!strings.ContainsFunc(name, unicode.IsControl)
@@ -670,21 +644,6 @@ func (j *Journal) SetName(name string) error {
 		return nil
 	}
 	return j.append(Record{Kind: Name, Value: name})
-}
-
-func (j *Journal) EstimatedCost() (total float64, partial, known bool) {
-	for _, entry := range j.entries {
-		if entry.Kind != Assistant && entry.Kind != Summary && entry.Kind != BranchSummary {
-			continue
-		}
-		if entry.Usage == nil || entry.Usage.EstimatedCostUSD == nil {
-			partial = true
-			continue
-		}
-		total += *entry.Usage.EstimatedCostUSD
-		known = true
-	}
-	return total, partial, known
 }
 
 func (j *Journal) ModelSettings() (string, model.Thinking, bool) {

@@ -3,9 +3,10 @@ package session
 import (
 	"bytes"
 	"fmt"
-	"github.com/yuin/goldmark"
 	"html/template"
 	"io"
+
+	"github.com/yuin/goldmark"
 )
 
 type htmlBlock struct {
@@ -29,7 +30,19 @@ var conversationHTML = template.Must(template.New("conversation").Parse(`<!docty
 header{margin-bottom:2rem}article{margin:1.25rem 0;padding:1rem 1.2rem;border:1px solid #8887;border-radius:8px}
 h1,h2{line-height:1.25}h2{font-size:1rem;margin:0 0 .6rem}pre{white-space:pre-wrap;overflow-wrap:anywhere;margin:.5em 0}
 img{display:block;max-width:100%;height:auto}summary{cursor:pointer}code{background:#8882}pre code{display:block;padding:.6em}
-</style></head><body><header><h1>{{.Title}}</h1><div>{{.Workspace}}</div><small>{{.ID}}</small></header>
+header section{margin-top:1rem}header dl{display:grid;grid-template-columns:auto 1fr;gap:.15rem .8rem;margin:.4rem 0}header dd{margin:0;font-variant-numeric:tabular-nums}
+</style></head><body><header><h1>{{.Title}}</h1><div>{{.Workspace}}</div><small>{{.ID}}</small>
+<section><h2>Session usage</h2><small>Totals include all branches.</small><dl>
+{{with .Usage}}{{if .Recorded}}
+<dt>Total tokens</dt><dd>{{.Total.TotalTokens}}</dd>
+<dt>Input tokens (including cache)</dt><dd>{{.Total.InputTokens}}</dd>
+<dt>Output tokens</dt><dd>{{.Total.OutputTokens}}</dd>
+{{if .Total.CacheReported}}<dt>Cache read tokens</dt><dd>{{.Total.CacheReadTokens}}</dd>
+<dt>Cache write tokens</dt><dd>{{.Total.CacheWriteTokens}}</dd>
+{{else}}<dt>Cache tokens</dt><dd>unavailable</dd>{{end}}
+{{else}}<dt>Tokens</dt><dd>unavailable</dd>{{end}}
+<dt>Estimated token cost</dt><dd>{{.CostLabel}}</dd>{{end}}
+</dl></section></header>
 <main>{{range .Messages}}<article><h2>{{.Role}}</h2>
 {{if .Thinking}}<details><summary>Thinking</summary><pre>{{.Thinking}}</pre></details>{{end}}
 {{range .Blocks}}{{if .Image}}<figure><img src="{{.Image}}" alt="{{.Label}}"><figcaption>{{.Label}}</figcaption></figure>
@@ -44,7 +57,8 @@ func (j *Journal) ExportHTML(w io.Writer) error {
 	data := struct {
 		Title, Workspace, ID string
 		Messages             []htmlMessage
-	}{Title: title, Workspace: j.Header.Workspace, ID: j.Header.ID}
+		Usage                UsageSummary
+	}{Title: title, Workspace: j.Header.Workspace, ID: j.Header.ID, Usage: j.UsageSummary()}
 	for _, record := range j.ConversationRecords() {
 		var row htmlMessage
 		switch record.Kind {

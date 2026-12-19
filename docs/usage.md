@@ -30,6 +30,8 @@ Pigo CLI 默认直接执行模型请求的 Bash 命令。用 `pigo --allow-bash=
 
 在 `/tree` 里选中旧用户消息，会回到该消息之前，并把原文放回输入框。编辑后发送即可在同一会话创建新分支。选中助手消息时，从该回复之后继续。选用 `Switch with summary` 可以把离开分支的摘要带到目标位置。会话树切换对话历史，磁盘上的工作区文件保留当前状态。
 
+`/session` 和 HTML 导出页首显示会话各分支的已记录用量，涵盖模型回复、压缩和分支摘要。输入 token 包含缓存读写，读写数量另列。只有部分请求记录了费用时，估算金额标为 `partial`。导出的对话正文使用所选分支。
+
 从 `/tree` 查到消息 ID 后，可用 `/context-edit ID TEXT` 替换当前分支发给模型的内容，或用 `/context-edit ID --omit` 隐藏该消息。原始消息保留在会话记录里。RPC 对应 `session/context_edit`，参数为 `id` 和 `text`，`text: null` 表示隐藏。`/import PATH` 导入 Pi v3 会话时会保留上下文编辑和压缩保留边界。
 
 任务默认没有固定的模型轮数或总时长上限。可在 `settings.json` 的 `limits` 对象中设置 `turns` 或 `seconds`。工具调用次数和输出大小各有独立上限。

@@ -57,3 +57,75 @@ func TestNamedSessionWithImageAndCostCanReopenAndExport(t *testing.T) {
 		t.Fatal("export rendered user input as HTML")
 	}
 }
+
+func TestHTMLSessionUsageIncludesCompactionAndBranchSummary(t *testing.T) {
+	dir := t.TempDir()
+	j, err := Create(dir, dir)
+	must(t, err)
+	svc := Service{Journal: j, Pricing: &model.TokenPricing{Standard: model.Rates(2, 4, 1, 3)}}
+	reply := func(text string, usage *model.Usage) {
+		t.Helper()
+		msg := assistant(text).Message
+		must(t, svc.Observe(t.Context(), agent.Event{Type: agent.TurnFinished, Message: &msg, Usage: usage}))
+		must(t, svc.Observe(t.Context(), agent.Event{Type: agent.RunFinished, Status: agent.Succeeded}))
+	}
+	must(t, svc.Begin("selected branch", dir))
+	first := j.Head()
+	reply("selected reply", &model.Usage{InputTokens: 1000, OutputTokens: 200, CacheReadTokens: 100, CacheWriteTokens: 200})
+	firstEnd := j.Head()
+	must(t, j.append(Record{
+		Kind:       Summary,
+		Compaction: &Compaction{Version: 1, From: first, Through: firstEnd, Text: "compacted", Model: "fixture/test"},
+		Usage:      svc.withEstimatedCost(&model.Usage{InputTokens: 300, OutputTokens: 50, TotalTokens: 350, CacheReadTokens: 80, CacheWriteTokens: 20}),
+	}))
+	must(t, svc.Begin("abandoned branch", dir))
+	svc.Pricing = nil
+	reply("abandoned reply", &model.Usage{InputTokens: 50, OutputTokens: 10, TotalTokens: 60})
+	svc.Pricing = &model.TokenPricing{Standard: model.Rates(2, 4, 1, 3)}
+	usage := svc.withEstimatedCost(&model.Usage{InputTokens: 120, OutputTokens: 20, TotalTokens: 140, CacheReadTokens: 24, CacheWriteTokens: 6})
+	_, err = j.NavigateWithSummary(firstEnd, "carried summary", usage)
+	must(t, err)
+	id := j.Header.ID
+	must(t, j.Close())
+
+	j, err = Open(dir, id)
+	must(t, err)
+	defer j.Close()
+	summary := j.UsageSummary()
+	tokens := summary.Total
+	if !summary.Recorded || !tokens.CacheReported || tokens.InputTokens != 1470 || tokens.OutputTokens != 280 ||
+		tokens.TotalTokens != 1750 || tokens.CacheReadTokens != 204 || tokens.CacheWriteTokens != 226 ||
+		summary.Latest.InputTokens != 1000 || summary.CostLabel() != "~$0.0039 (partial)" {
+		t.Fatalf("wrong recorded session usage: %+v", summary)
+	}
+	var out bytes.Buffer
+	must(t, j.ExportHTML(&out))
+	page := out.String()
+	for _, want := range []string{
+		"<dt>Total tokens</dt><dd>1750</dd>",
+		"<dt>Input tokens (including cache)</dt><dd>1470</dd>",
+		"<dt>Output tokens</dt><dd>280</dd>",
+		"<dt>Cache read tokens</dt><dd>204</dd>",
+		"<dt>Cache write tokens</dt><dd>226</dd>",
+		"<dt>Estimated token cost</dt><dd>~$0.0039 (partial)</dd>",
+		"carried summary",
+	} {
+		if !strings.Contains(page, want) {
+			t.Errorf("export missing %q", want)
+		}
+	}
+	if strings.Contains(page, "abandoned reply") {
+		t.Fatal("export included the abandoned branch in the conversation body")
+	}
+}
+
+func TestHTMLSessionUsageWithoutRecords(t *testing.T) {
+	j := NewMemory(t.TempDir())
+	var out bytes.Buffer
+	must(t, j.ExportHTML(&out))
+	for _, want := range []string{"<dt>Tokens</dt><dd>unavailable</dd>", "<dt>Estimated token cost</dt><dd>unavailable</dd>"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("export missing %q", want)
+		}
+	}
+}
