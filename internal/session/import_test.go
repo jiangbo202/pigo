@@ -170,6 +170,72 @@ func TestPiImportPreservesContextEditsAndCompactionBoundary(t *testing.T) {
 	}
 }
 
+func TestPiImportPreservesSummaryUsageInHTML(t *testing.T) {
+	const history = `{"type":"session","version":3,"id":"fixture"}
+{"type":"message","id":"u","parentId":null,"message":{"role":"user","content":"中文会话"}}
+{"type":"message","id":"a","parentId":"u","message":{"role":"assistant","content":"原始回复","usage":{"input":11,"output":4,"cacheRead":2,"cacheWrite":3,"cost":{"total":0}}}}
+{"type":"compaction","id":"c","parentId":"a","firstKeptEntryId":"c","summary":"压缩摘要","tokensBefore":1000,"usage":{"input":10,"output":20,"cacheRead":30,"cacheWrite":40,"totalTokens":105,"cost":{"total":0.0012}}}
+{"type":"compaction","id":"old","parentId":"c","firstKeptEntryId":"old","summary":"旧分支记录","tokensBefore":2000}
+{"type":"branch_summary","id":"b","parentId":"c","fromId":"old","summary":"分支摘要","usage":{"input":5,"output":6,"cacheRead":7,"cacheWrite":8,"totalTokens":26,"cost":{"total":0.0003}}}
+`
+	store := Store{Dir: t.TempDir(), Flat: true}
+	j, err := store.Import(strings.NewReader(history), t.TempDir())
+	must(t, err)
+	id := j.Header.ID
+	must(t, j.Close())
+	j, err = store.Open(id)
+	must(t, err)
+	defer j.Close()
+
+	var reply, compact, previous, branch *Record
+	for _, rec := range j.entries {
+		switch {
+		case rec.Kind == Assistant:
+			reply = &rec
+		case rec.Kind == Summary && rec.Compaction.Text == "压缩摘要":
+			compact = &rec
+		case rec.Kind == Summary && rec.Compaction.Text == "旧分支记录":
+			previous = &rec
+		case rec.Kind == BranchSummary:
+			branch = &rec
+		}
+	}
+	if reply == nil || reply.Usage == nil || reply.Usage.TotalTokens != 20 ||
+		reply.Usage.EstimatedCostUSD == nil || *reply.Usage.EstimatedCostUSD != 0 {
+		t.Fatalf("assistant total fallback or known zero cost was not preserved: %+v", reply)
+	}
+	if compact == nil || compact.Usage == nil || compact.Usage.TotalTokens != 105 ||
+		compact.Usage.EstimatedCostUSD == nil || *compact.Usage.EstimatedCostUSD != 0.0012 {
+		t.Fatalf("compaction usage was not preserved: %+v", compact)
+	}
+	if previous == nil || previous.Usage != nil {
+		t.Fatalf("legacy compaction should have unknown usage: %+v", previous)
+	}
+	if branch == nil || branch.Usage == nil || branch.Usage.TotalTokens != 26 ||
+		branch.Usage.EstimatedCostUSD == nil || *branch.Usage.EstimatedCostUSD != 0.0003 {
+		t.Fatalf("branch summary usage was not preserved: %+v", branch)
+	}
+
+	var html bytes.Buffer
+	must(t, j.ExportHTML(&html))
+	for _, want := range []string{
+		"<dt>Total tokens</dt><dd>151</dd>",
+		"<dt>Input tokens (including cache)</dt><dd>116</dd>",
+		"<dt>Output tokens</dt><dd>30</dd>",
+		"<dt>Cache read tokens</dt><dd>39</dd>",
+		"<dt>Cache write tokens</dt><dd>51</dd>",
+		"<dt>Estimated token cost</dt><dd>~$0.0015 (partial)</dd>",
+		"分支摘要",
+	} {
+		if !strings.Contains(html.String(), want) {
+			t.Errorf("export missing %q", want)
+		}
+	}
+	if strings.Contains(html.String(), "旧分支记录") {
+		t.Fatal("export included the unselected compaction in the conversation body")
+	}
+}
+
 func TestMessageBranchClosesPendingToolsWithoutExecuting(t *testing.T) {
 	j := NewMemory(t.TempDir())
 	svc := Service{Journal: j}

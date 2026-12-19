@@ -88,6 +88,34 @@ type piContent struct {
 	Data      string          `json:"data"`
 }
 
+type piUsage struct {
+	Input       int `json:"input"`
+	Output      int `json:"output"`
+	CacheRead   int `json:"cacheRead"`
+	CacheWrite  int `json:"cacheWrite"`
+	TotalTokens int `json:"totalTokens"`
+	Cost        struct {
+		Total *float64 `json:"total"`
+	} `json:"cost"`
+}
+
+func (u *piUsage) modelUsage() *model.Usage {
+	if u == nil {
+		return nil
+	}
+	// Pi stores uncached input separately. Pigo includes cache in input tokens.
+	input := u.Input + u.CacheRead + u.CacheWrite
+	total := u.TotalTokens
+	if total == 0 {
+		total = input + u.Output
+	}
+	return &model.Usage{
+		InputTokens: input, OutputTokens: u.Output, TotalTokens: total,
+		CacheReadTokens: u.CacheRead, CacheWriteTokens: u.CacheWrite, CacheReported: true,
+		EstimatedCostUSD: u.Cost.Total,
+	}
+}
+
 func piBlocks(raw json.RawMessage) ([]model.Block, string, error) {
 	var plain string
 	if json.Unmarshal(raw, &plain) == nil {
@@ -237,17 +265,9 @@ func (j *Journal) importPi(lines [][]byte) error {
 			Label         string           `json:"label"`
 			Name          string           `json:"name"`
 			SystemMessage *piSystemMessage `json:"systemMessage"`
+			Usage         *piUsage         `json:"usage"`
 			Message       struct {
-				Usage *struct {
-					Input       int `json:"input"`
-					Output      int `json:"output"`
-					CacheRead   int `json:"cacheRead"`
-					CacheWrite  int `json:"cacheWrite"`
-					TotalTokens int `json:"totalTokens"`
-					Cost        *struct {
-						Total float64 `json:"total"`
-					} `json:"cost"`
-				} `json:"usage"`
+				Usage      *piUsage        `json:"usage"`
 				Role       string          `json:"role"`
 				Content    json.RawMessage `json:"content"`
 				ToolCallID string          `json:"toolCallId"`
@@ -360,16 +380,7 @@ func (j *Journal) importPi(lines [][]byte) error {
 					blocks = []model.Block{{Value: "[Empty imported assistant response]"}}
 				}
 				msg := model.Message{Role: model.Assistant, Blocks: blocks, Reasoning: reasoning}
-				var usage *model.Usage
-				if u := entry.Message.Usage; u != nil {
-					usage = &model.Usage{InputTokens: u.Input + u.CacheRead + u.CacheWrite, OutputTokens: u.Output, CacheReadTokens: u.CacheRead, CacheWriteTokens: u.CacheWrite, CacheReported: true}
-					usage.TotalTokens = usage.InputTokens + usage.OutputTokens
-					if u.Cost != nil {
-						cost := u.Cost.Total
-						usage.EstimatedCostUSD = &cost
-					}
-				}
-				if err := j.append(Record{Kind: Assistant, Message: &msg, Usage: usage}); err != nil {
+				if err := j.append(Record{Kind: Assistant, Message: &msg, Usage: entry.Message.Usage.modelUsage()}); err != nil {
 					return err
 				}
 				messageIDs[entry.ID] = j.head
@@ -442,7 +453,7 @@ func (j *Journal) importPi(lines [][]byte) error {
 			}
 			if err := j.append(Record{Kind: Summary, Compaction: &Compaction{
 				Version: 3, FirstKept: firstKept, Text: entry.Summary, Model: currentModel,
-			}}); err != nil {
+			}, Usage: entry.Usage.modelUsage()}); err != nil {
 				return fmt.Errorf("Pi compaction at line %d: %w", i+2, err)
 			}
 		case "branch_summary":
@@ -450,7 +461,7 @@ func (j *Journal) importPi(lines [][]byte) error {
 				return err
 			}
 			if entry.Summary != "" {
-				if err := j.AddBranchSummary(entry.Parent, entry.Summary, nil); err != nil {
+				if err := j.AddBranchSummary(entry.Parent, entry.Summary, entry.Usage.modelUsage()); err != nil {
 					return err
 				}
 			}
