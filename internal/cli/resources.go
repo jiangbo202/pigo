@@ -255,6 +255,17 @@ type resourceContext struct {
 	reviews []extensions.Extension
 }
 
+func (r invocation) projectContextWorkspace() (string, error) {
+	if r.readOnly {
+		return "", nil
+	}
+	trusted, err := r.workspace.Trusted(r.agentDir)
+	if err != nil || !trusted {
+		return "", err
+	}
+	return r.workspace.CWD, nil
+}
+
 func (r invocation) addResources(ctx context.Context, registry *tools.Registry, projectWorkspace string, allowReview bool) (resourceContext, error) {
 	var result resourceContext
 	if registry == nil && projectWorkspace == "" && !allowReview {

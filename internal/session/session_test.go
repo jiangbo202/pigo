@@ -531,3 +531,28 @@ func TestNavigateTreeRestoresUserLeaf(t *testing.T) {
 		})
 	}
 }
+
+func TestBranchSummaryPreservesTranscriptBudget(t *testing.T) {
+	var sent model.Request
+	summarizer := Context{
+		Window:           512,
+		ProjectReference: strings.Repeat("扩展参考资料", 100),
+		Selection: model.Selection{
+			Model: model.Metadata{ID: "fixture"},
+			Client: fakeClient(func(_ context.Context, request model.Request) (model.Result, error) {
+				sent = request
+				return assistant("summary"), nil
+			}),
+		},
+	}
+	messages := []model.Message{
+		{Role: model.User, Blocks: []model.Block{{Value: "abandoned prompt"}}},
+		assistant("abandoned answer").Message,
+	}
+	_, _, err := summarizer.SummarizeBranch(t.Context(), messages, 80)
+	must(t, err)
+	if len(sent.Messages) != 2 || !strings.Contains(sent.Messages[1].Blocks[0].Value, "abandoned prompt") ||
+		!strings.Contains(sent.Messages[1].Blocks[0].Value, "abandoned answer") {
+		t.Fatalf("oversized reference displaced branch history: %+v", sent.Messages)
+	}
+}

@@ -458,13 +458,10 @@ func (r *invocation) executePromptInput(ctx context.Context, active **session.Jo
 		return newRunError(exitUsage, errors.New("selected model does not support tool calls"))
 	}
 	var projectWorkspace string
-	if !compact && !r.readOnly {
-		trusted, err := r.workspace.Trusted(r.agentDir)
+	if !compact {
+		projectWorkspace, err = r.projectContextWorkspace()
 		if err != nil {
 			return failRun(err)
-		}
-		if trusted {
-			projectWorkspace = cwd
 		}
 	}
 	allowReview := r.reviewContext != nil && !r.readOnly && !sf.ephemeral && !compact

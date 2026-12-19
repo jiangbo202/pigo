@@ -32,13 +32,22 @@ func (r *invocation) branchWithSummary(ctx context.Context, active **session.Jou
 	if authErr != nil {
 		return session.Draft{}, errors.New(authErr.Message)
 	}
+	workspace, err := r.projectContextWorkspace()
+	if err != nil {
+		return session.Draft{}, err
+	}
+	references, err := r.addResources(ctx, nil, workspace, false)
+	if err != nil {
+		return session.Draft{}, err
+	}
 	output := min(4096, selection.Model.MaxOutputTokens)
 	if r.settings.OutputTokens > 0 {
 		output = min(output, r.settings.OutputTokens)
 	}
 	summarizer := session.Context{
 		Selection: selection, Key: key, Window: selection.Model.ContextTokens,
-		Service: session.Service{Secrets: secrets, Pricing: selection.Model.Pricing},
+		ProjectReference: redact(references.project, secrets),
+		Service:          session.Service{Secrets: secrets, Pricing: selection.Model.Pricing},
 	}
 	summary, usage, err := summarizer.SummarizeBranch(ctx, messages, output)
 	if err != nil {

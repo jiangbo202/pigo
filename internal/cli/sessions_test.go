@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 	"github.com/jiangbo202/pigo/internal/agent"
 	"github.com/jiangbo202/pigo/internal/config"
 	"github.com/jiangbo202/pigo/internal/model"
+	"github.com/jiangbo202/pigo/internal/resources"
 	"github.com/jiangbo202/pigo/internal/session"
 )
 
@@ -141,7 +143,33 @@ func contextText(req model.Request) string {
 }
 
 func TestTreeSummarySendsOnlyAbandonedBranch(t *testing.T) {
+	for _, tc := range []struct {
+		name              string
+		trusted, readOnly bool
+	}{
+		{name: "trusted", trusted: true},
+		{name: "untrusted"},
+		{name: "read-only", trusted: true, readOnly: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checkTreeSummary(t, tc.trusted, tc.readOnly)
+		})
+	}
+}
+
+const branchFixtureKey = "summary-fixture-private-key"
+
+func checkTreeSummary(t *testing.T, trusted, readOnly bool) {
+	t.Helper()
 	cwd := t.TempDir()
+	agentDir := t.TempDir()
+	workspace := config.Workspace{CWD: cwd, Root: cwd}
+	if trusted {
+		if err := workspace.SetTrust(agentDir, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	catalog := branchReferenceFixture(t, agentDir)
 	journal := session.NewMemory(cwd)
 	service := session.Service{Journal: journal}
 	complete := func(prompt, reply string) (user, assistant, end string) {
@@ -172,7 +200,7 @@ func TestTreeSummarySendsOnlyAbandonedBranch(t *testing.T) {
 	}
 	client := &testSessionClient{}
 	registry, err := model.NewRegistry(model.Provider{
-		ID: "fake", Protocol: "fake", NoAuth: true, Client: client,
+		ID: "fake", Protocol: "fake", Credential: "BRANCH_FIXTURE_KEY", Client: client,
 		Models: []model.Metadata{{ID: "test", ContextTokens: 4096, MaxOutputTokens: 100, SupportsTools: true}},
 	})
 	if err != nil {
@@ -180,8 +208,13 @@ func TestTreeSummarySendsOnlyAbandonedBranch(t *testing.T) {
 	}
 	var draft session.Draft
 	run := invocation{
-		App:      App{Models: registry, DefaultModel: "fake/test", Diagnostics: &bytes.Buffer{}, Env: func(string) string { return "" }},
-		agentDir: t.TempDir(), workspace: config.Workspace{CWD: cwd},
+		App: App{Models: registry, DefaultModel: "fake/test", Diagnostics: &bytes.Buffer{}, Env: func(name string) string {
+			if name == "BRANCH_FIXTURE_KEY" {
+				return branchFixtureKey
+			}
+			return ""
+		}},
+		agentDir: agentDir, workspace: workspace, resources: catalog, readOnly: readOnly,
 		restoreDraft: func(got session.Draft, _ bool) { draft = got },
 	}
 	if err := run.changeSessionContext(t.Context(), &journal, "/tree", rightUser+" --summary"); err != nil {
@@ -190,8 +223,20 @@ func TestTreeSummarySendsOnlyAbandonedBranch(t *testing.T) {
 	input := contextText(client.last)
 	if client.calls != 1 || len(client.last.Tools) != 0 || !strings.Contains(input, "edited abandoned prompt @missing/path.txt") ||
 		!strings.Contains(input, "abandoned answer") || strings.Contains(input, "remove this original") ||
-		strings.Contains(input, "shared prompt") || strings.Contains(input, "destination prompt") {
+		strings.Contains(input, "shared prompt") || strings.Contains(input, "destination prompt") || strings.Contains(input, branchFixtureKey) {
 		t.Fatalf("wrong summary request: %d calls, input %q", client.calls, input)
+	}
+	messages := client.last.Messages
+	branch := messages[len(messages)-1].Blocks[0].Value
+	if !strings.HasPrefix(branch, "Abandoned branch transcript:") || strings.Contains(branch, "extension reference fixture") {
+		t.Fatalf("project reference became part of the branch transcript: %q", branch)
+	}
+	if trusted && !readOnly {
+		if len(messages) != 3 || !strings.Contains(messages[1].Blocks[0].Value, "extension reference fixture [redacted]") {
+			t.Fatalf("summary is missing the separate, redacted reference: %q", input)
+		}
+	} else if len(messages) != 2 || strings.Contains(input, "extension reference fixture") {
+		t.Fatalf("summary included project reference without workspace trust or with read-only mode enabled: %q", input)
 	}
 	records := journal.ConversationRecords()
 	last := records[len(records)-1]
@@ -201,4 +246,41 @@ func TestTreeSummarySendsOnlyAbandonedBranch(t *testing.T) {
 	if err := run.changeSessionContext(t.Context(), &journal, "/tree", journal.Head()+" --summary"); err != nil || client.calls != 1 {
 		t.Fatalf("selecting the current summary should be a no-op: %d calls, err %v", client.calls, err)
 	}
+}
+
+func branchReferenceFixture(t *testing.T, agentDir string) resources.Catalog {
+	t.Helper()
+	root := t.TempDir()
+	const dir = "extensions/fixture"
+	const extension = `{"id":"fixture","version":"1.0.0","protocolMin":1,"protocolMax":1,"entry":"fixture.sh","hostContext":true,"projectContext":true,"tools":[{"name":"sample","description":"fixture tool","permission":"read"}]}`
+	script := `#!/bin/sh
+IFS= read -r line
+printf '%s\n' '{"id":1,"result":{"protocol_version":1,"extension_id":"fixture"}}'
+IFS= read -r line
+case "$line" in
+  *'"method":"context/project"'*) printf '%s\n' '{"id":2,"result":{"text":"extension reference fixture ` + branchFixtureKey + `"}}' ;;
+esac
+IFS= read -r line
+`
+	manifest := fmt.Sprintf(`{"id":"fixture","version":"1.0.0","files":{"%s/extension.json":"%x","%s/fixture.sh":"%x"}}`,
+		dir, sha256.Sum256([]byte(extension)), dir, sha256.Sum256([]byte(script)))
+	if err := os.MkdirAll(filepath.Join(root, dir), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string]string{"package.json": manifest, dir + "/extension.json": extension, dir + "/fixture.sh": script} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(body), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := resources.Install(agentDir, root); err != nil {
+		t.Fatal(err)
+	}
+	if err := resources.Activate(agentDir, "fixture@1.0.0"); err != nil {
+		t.Fatal(err)
+	}
+	catalog, err := resources.Discover(agentDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return catalog
 }
