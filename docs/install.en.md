@@ -37,7 +37,7 @@ Add `~/.local/bin` to `PATH` to run `pigo` from any project directory, or run `~
 
 ## Install with Go (optional)
 
-If you already have Go 1.27.4 or later, run `go install github.com/jiangbo202/pigo/cmd/pigo@latest`. To build from source, run `go build -o ./pigo ./cmd/pigo` at the repository root.
+If you already have Go 1.27.5 or later, run `go install github.com/jiangbo202/pigo/cmd/pigo@latest`. To build from source, run `go build -o ./pigo ./cmd/pigo` at the repository root.
 
 ## Update Pigo
 

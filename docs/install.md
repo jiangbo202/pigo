@@ -37,7 +37,7 @@ archive=pigo_vX.Y.Z_darwin_arm64.tar.gz
 
 ## 使用 Go（可选）
 
-已有 Go 1.27.4 或更新版本时，可以运行 `go install github.com/jiangbo202/pigo/cmd/pigo@latest`。从源码构建可在仓库根目录运行 `go build -o ./pigo ./cmd/pigo`。
+已有 Go 1.27.5 或更新版本时，可以运行 `go install github.com/jiangbo202/pigo/cmd/pigo@latest`。从源码构建可在仓库根目录运行 `go build -o ./pigo ./cmd/pigo`。
 
 ## 更新 Pigo
 
