@@ -39,6 +39,7 @@ const (
 	Assistant        Kind = "assistant"
 	Intent           Kind = "tool_intent"
 	ToolResult       Kind = "tool_result"
+	CacheWarm        Kind = "cache_warm"
 	End              Kind = "run_end"
 	Model            Kind = "model"
 	Summary          Kind = "summary"
@@ -487,6 +488,10 @@ func (j *Journal) validate(rec Record) (position, error) {
 			p.intent = false
 			return p, nil
 		}
+	case CacheWarm:
+		if rec.Usage != nil {
+			return p, nil
+		}
 	case End:
 		if p.running && !pending && validRunStatus(rec.Value) && (rec.Value != "succeeded" || p.finished) {
 			return position{}, nil
@@ -576,7 +581,7 @@ func (j *Journal) checkpoint(id string) bool {
 		return true
 	}
 	switch j.nodes[id].Kind {
-	case User, Steering, ExtensionMessage, Assistant, ToolResult, End, BranchSummary, Model, Summary, Shell, ContextEdit, PromptCheckpoint:
+	case User, Steering, ExtensionMessage, Assistant, ToolResult, CacheWarm, End, BranchSummary, Model, Summary, Shell, ContextEdit, PromptCheckpoint:
 		return true
 	}
 	return false

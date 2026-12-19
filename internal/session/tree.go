@@ -89,7 +89,7 @@ func (j *Journal) Head() string { return j.head }
 
 func (j *Journal) treeCheckpoint(id string) bool {
 	kind := j.nodes[id].Kind
-	return j.checkpoint(id) && kind != Model && kind != Summary && kind != Shell && kind != ContextEdit && kind != PromptCheckpoint
+	return j.checkpoint(id) && kind != Model && kind != Summary && kind != Shell && kind != ContextEdit && kind != PromptCheckpoint && kind != CacheWarm
 }
 
 // Draft holds the editable text and already-captured images of a user message.

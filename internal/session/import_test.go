@@ -236,6 +236,60 @@ func TestPiImportPreservesSummaryUsageInHTML(t *testing.T) {
 	}
 }
 
+func TestPiImportCountsCacheWarmingAndToolUsageOnce(t *testing.T) {
+	const history = `{"type":"session","version":3,"id":"fixture"}
+{"type":"usage","id":"warm","parentId":null,"kind":"cache_warm","provider":"anthropic","model":"fixture","usage":{"input":8,"output":0,"cacheRead":80,"cacheWrite":12,"totalTokens":100,"cost":{"total":0.01}}}
+{"type":"message","id":"u","parentId":"warm","message":{"role":"user","content":"中文会话"}}
+{"type":"message","id":"a","parentId":"u","message":{"role":"assistant","content":[{"type":"toolCall","id":"x","name":"read","arguments":{"path":"x"}},{"type":"toolCall","id":"y","name":"read","arguments":{"path":"y"}}],"usage":{"input":10,"output":5,"cacheRead":2,"cacheWrite":3,"totalTokens":20,"cost":{"total":0.001}}}}
+{"type":"usage","id":"warm2","parentId":"a","kind":"cache_warm","provider":"anthropic","model":"fixture","usage":{"input":8,"output":0,"cacheRead":80,"cacheWrite":12,"totalTokens":100,"cost":{"total":0.01}}}
+{"type":"message","id":"r","parentId":"warm2","message":{"role":"toolResult","toolCallId":"x","toolName":"read","content":"已记录用量的工具结果","usage":{"input":30,"output":7,"cacheRead":20,"cacheWrite":4,"totalTokens":61,"cost":{"total":0.003}}}}
+{"type":"message","id":"r2","parentId":"r","message":{"role":"toolResult","toolCallId":"y","toolName":"read","content":"普通工具结果"}}
+{"type":"message","id":"done","parentId":"r2","message":{"role":"assistant","content":"最终回复","usage":{"input":14,"output":6,"cacheRead":4,"cacheWrite":1,"totalTokens":25,"cost":{"total":0.002}}}}
+{"type":"usage","id":"warm3","parentId":"warm","kind":"cache_warm","provider":"anthropic","model":"fixture","usage":{"input":8,"output":0,"cacheRead":80,"cacheWrite":12,"totalTokens":100,"cost":{"total":0.01}}}
+{"type":"custom","id":"back","parentId":"done","customType":"fixture"}
+`
+	store := Store{Dir: t.TempDir(), Flat: true}
+	workspace := t.TempDir()
+	j, err := store.Import(strings.NewReader(history), workspace)
+	must(t, err)
+	var data bytes.Buffer
+	must(t, j.Export(&data))
+	must(t, j.Close())
+	j, err = store.Import(&data, workspace)
+	must(t, err)
+	defer j.Close()
+
+	usage := j.UsageSummary()
+	if usage.Total.TotalTokens != 406 || usage.Total.InputTokens != 388 || usage.Total.OutputTokens != 18 ||
+		usage.Total.CacheReadTokens != 266 || usage.Total.CacheWriteTokens != 44 || usage.Latest.TotalTokens != 25 ||
+		usage.CostLabel() != "~$0.0360" {
+		t.Fatalf("unexpected imported usage: %+v", usage)
+	}
+	if messages := j.Messages(); len(messages) != 5 || messages[2].Outcome == nil || messages[3].Outcome == nil {
+		t.Fatalf("cache warming disrupted the conversation or pending tools: %s", transcript(messages))
+	}
+	for _, entry := range j.Tree("all") {
+		if entry.Kind == CacheWarm {
+			t.Fatal("cache warming appeared in the conversation tree")
+		}
+	}
+	var html bytes.Buffer
+	must(t, j.ExportHTML(&html))
+	for _, want := range []string{
+		"<dt>Total tokens</dt><dd>406</dd>",
+		"<dt>Input tokens (including cache)</dt><dd>388</dd>",
+		"<dt>Output tokens</dt><dd>18</dd>",
+		"<dt>Cache read tokens</dt><dd>266</dd>",
+		"<dt>Cache write tokens</dt><dd>44</dd>",
+		"<dt>Estimated token cost</dt><dd>~$0.0360</dd>",
+		"已记录用量的工具结果", "普通工具结果", "最终回复",
+	} {
+		if !strings.Contains(html.String(), want) {
+			t.Errorf("export missing %q", want)
+		}
+	}
+}
+
 func TestMessageBranchClosesPendingToolsWithoutExecuting(t *testing.T) {
 	j := NewMemory(t.TempDir())
 	svc := Service{Journal: j}

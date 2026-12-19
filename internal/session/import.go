@@ -255,6 +255,7 @@ func (j *Journal) importPi(lines [][]byte) error {
 			ID            string           `json:"id"`
 			Parent        string           `json:"parentId"`
 			Type          string           `json:"type"`
+			Kind          string           `json:"kind"`
 			Provider      string           `json:"provider"`
 			ModelID       string           `json:"modelId"`
 			Thinking      string           `json:"thinkingLevel"`
@@ -401,7 +402,7 @@ func (j *Journal) importPi(lines [][]byte) error {
 					}
 				}
 				result := model.Outcome{ID: entry.Message.ToolCallID, Name: entry.Message.ToolName, Status: status, Output: text, Images: images, Details: entry.Message.Details, DurationMS: entry.Message.DurationMS}
-				if err := j.append(Record{Kind: ToolResult, CallID: result.ID, ToolName: result.Name, Outcome: &result}); err != nil {
+				if err := j.append(Record{Kind: ToolResult, CallID: result.ID, ToolName: result.Name, Outcome: &result, Usage: entry.Message.Usage.modelUsage()}); err != nil {
 					return err
 				}
 				messageIDs[entry.ID] = j.head
@@ -507,7 +508,13 @@ func (j *Journal) importPi(lines [][]byte) error {
 				}
 				messageIDs[entry.ID] = j.head
 			}
-		case "usage", "custom": // Provider/extension metadata has no executable effect.
+		case "usage":
+			if entry.Kind == string(CacheWarm) && entry.Usage != nil {
+				if err := j.append(Record{Kind: CacheWarm, Usage: entry.Usage.modelUsage()}); err != nil {
+					return err
+				}
+			}
+		case "custom": // Extension metadata has no executable effect.
 		default:
 			return fmt.Errorf("unsupported Pi entry type %q", entry.Type)
 		}

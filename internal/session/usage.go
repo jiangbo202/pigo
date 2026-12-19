@@ -13,13 +13,18 @@ type UsageSummary struct {
 	CostPartial, CostKnown bool
 }
 
-// UsageSummary accumulates model requests across all branches, including
-// compactions and branch summaries. Latest is the active branch's last turn.
+// UsageSummary accumulates recorded usage across all branches.
+// Latest is the active branch's last assistant turn.
 func (j *Journal) UsageSummary() UsageSummary {
 	var summary UsageSummary
 	for _, rec := range j.entries {
 		switch rec.Kind {
-		case Assistant, Summary, BranchSummary:
+		case Assistant, Summary, BranchSummary, CacheWarm:
+		case ToolResult:
+			// Most tools do not make model requests or have usage to report.
+			if rec.Usage == nil {
+				continue
+			}
 		default:
 			continue
 		}
