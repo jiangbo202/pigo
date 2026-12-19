@@ -7,15 +7,60 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
 )
 
 type externalEditorResult struct {
 	text string
 	err  error
+}
+
+type editorProcess struct {
+	*exec.Cmd
+	before func(io.Writer)
+}
+
+func (p editorProcess) SetStdin(r io.Reader)  { p.Stdin = r }
+func (p editorProcess) SetStdout(w io.Writer) { p.Stdout = w }
+func (p editorProcess) SetStderr(w io.Writer) { p.Stderr = w }
+
+func (p editorProcess) Run() error {
+	// Bubble Tea releases the alternate screen before calling Run.
+	p.before(p.Stdout)
+	return p.Cmd.Run()
+}
+
+func (m *screen) writePrimaryHistory(output io.Writer, imageMode imagePreviewMode) {
+	log := m.log
+	log.chunks = slices.Clone(log.chunks)
+	log.renderer = nil
+	log.imageMode = imageMode
+	if m.run.settings.ImagePreview == "color" {
+		log.imageMode = colorImagePreview
+	}
+	for i := range log.chunks {
+		if log.chunks[i].image != nil {
+			log.chunks[i].rendered = ""
+		}
+	}
+	history := strings.Trim(log.render(max(1, m.width-1), m.color, m.sourceMode, m.hideThinking, false), "\n")
+	if history == m.primaryHistory || strings.TrimSpace(ansi.Strip(history)) == "" {
+		return
+	}
+	appendix := history
+	if m.primaryHistory != "" {
+		if rest, ok := strings.CutPrefix(history, m.primaryHistory+"\n"); ok {
+			appendix = rest
+		}
+	}
+	if _, err := fmt.Fprintln(output, appendix); err == nil {
+		m.primaryHistory = history
+	}
 }
 
 func (m *screen) externalEditor() tea.Cmd {
@@ -50,7 +95,7 @@ func (m *screen) externalEditor() tea.Cmd {
 	// draft path as a positional argument so spaces and Unicode remain intact.
 	cmd := exec.Command("sh", "-c", "exec "+command+" \"$1\"", "pigo-editor", path)
 	cmd.Dir = m.run.workspace.CWD
-	return tea.ExecProcess(cmd, func(exit error) tea.Msg {
+	finish := func(exit error) tea.Msg {
 		defer os.RemoveAll(dir)
 		if exit != nil {
 			return externalEditorResult{err: fmt.Errorf("external editor exited: %w", exit)}
@@ -65,5 +110,11 @@ func (m *screen) externalEditor() tea.Cmd {
 			err = errors.New("editor result must be UTF-8 and at most 1 MiB")
 		}
 		return externalEditorResult{text: strings.TrimSuffix(strings.TrimPrefix(string(data), "\ufeff"), "\n"), err: err}
-	})
+	}
+	if m.regular {
+		return tea.ExecProcess(cmd, finish)
+	}
+	return tea.Exec(editorProcess{Cmd: cmd, before: func(output io.Writer) {
+		m.writePrimaryHistory(output, colorImagePreview)
+	}}, finish)
 }

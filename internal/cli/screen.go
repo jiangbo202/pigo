@@ -43,6 +43,7 @@ type screen struct {
 	rows                  int
 	log                   transcriptLog
 	regularTail           []string
+	primaryHistory        string
 	sourceMode            bool
 	hideThinking          bool
 	copyStatus            string
@@ -144,19 +145,11 @@ func (r *invocation) interactScreen(parent context.Context, journal **session.Jo
 		*journal = m.active
 	}
 	// Bubble Tea has restored the primary screen before Run returns.
-	m.log.imageMode = terminalHistoryPreviewMode(r.Env)
-	if m.run.settings.ImagePreview == "color" {
-		m.log.imageMode = colorImagePreview
+	imageMode := terminalHistoryPreviewMode(r.Env)
+	if m.primaryHistory != "" {
+		imageMode = colorImagePreview
 	}
-	for i := range m.log.chunks {
-		if m.log.chunks[i].image != nil {
-			m.log.chunks[i].rendered = ""
-		}
-	}
-	history := m.log.render(max(1, m.width-1), m.color, m.sourceMode, m.hideThinking, false)
-	if strings.TrimSpace(ansi.Strip(history)) != "" {
-		fmt.Fprintln(r.Output, strings.Trim(history, "\n"))
-	}
+	m.writePrimaryHistory(r.Output, imageMode)
 	if parent.Err() != nil {
 		return exitCanceled
 	}
