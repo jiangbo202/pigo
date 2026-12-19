@@ -82,6 +82,46 @@ func TestRead(t *testing.T) {
 	}
 }
 
+func TestFileToolPathSpellings(t *testing.T) {
+	ctx := t.Context()
+	r, dir := openTestRegistry(t, Policy{Write: true})
+	put(t, filepath.Join(dir, "中文　说明.txt"), "fullwidth", 0600)
+	put(t, filepath.Join(dir, "中文 说明.txt"), "ascii", 0600)
+	put(t, filepath.Join(dir, "截图 下午 1.00.00\u202fPM.txt"), "screenshot", 0600)
+	put(t, filepath.Join(dir, "Capture d’e\u0301cran.txt"), "accent", 0600)
+	put(t, filepath.Join(dir, "已有 文档.txt"), "old text", 0600)
+	for _, tc := range []struct{ path, text string }{
+		{"中文　说明.txt", "fullwidth"}, {"中文 说明.txt", "ascii"},
+		{"截图 下午 1.00.00 PM.txt", "screenshot"}, {"Capture d'écran.txt", "accent"},
+		{"已有　文档.txt", "old text"},
+	} {
+		args, _ := json.Marshal(map[string]string{"path": tc.path})
+		if got := invoke(r, ctx, "read", string(args)); got.Status != model.ToolOK || got.Output != tc.text {
+			t.Errorf("read %q = %+v", tc.path, got)
+		}
+	}
+	edit, result := prepare(r, ctx, "edit", `{"path":"已有　文档.txt","old_text":"old","new_text":"new"}`)
+	if edit.Change == nil || edit.Change.Path != "已有 文档.txt" {
+		t.Fatalf("edit did not preview the resolved path: %+v %+v", edit.Change, result)
+	}
+	if got := edit.Apply(ctx); got.Status != model.ToolOK {
+		t.Fatalf("edit failed: %+v", got)
+	}
+	assertFile(t, filepath.Join(dir, "已有 文档.txt"), "new text", 0600)
+	if got := invoke(r, ctx, "write", `{"path":"已有　文档.txt","content":"new file"}`); got.Status != model.ToolOK {
+		t.Fatalf("write exact spelling: %+v", got)
+	}
+	assertFile(t, filepath.Join(dir, "已有　文档.txt"), "new file", 0600)
+	assertFile(t, filepath.Join(dir, "已有 文档.txt"), "new text", 0600)
+	if err := os.Symlink("does-not-exist", filepath.Join(dir, "broken　name")); err != nil {
+		t.Fatal(err)
+	}
+	put(t, filepath.Join(dir, "broken name"), "different file", 0600)
+	if got := invoke(r, ctx, "read", `{"path":"broken　name"}`); got.Status != model.ToolFailed {
+		t.Fatalf("read fell back from an existing dangling link: %+v", got)
+	}
+}
+
 func TestEditAndWrite(t *testing.T) {
 	ctx := context.Background()
 	r, dir := openTestRegistry(t, Policy{Write: true})

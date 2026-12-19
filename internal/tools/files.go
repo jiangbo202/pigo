@@ -9,16 +9,59 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"syscall"
 	"unicode/utf8"
 
 	"github.com/jiangbo202/pigo/internal/model"
+	"golang.org/x/text/unicode/norm"
 )
 
 func workspacePath(path string) (string, bool) {
 	clean := filepath.Clean(path)
 	return clean, filepath.IsLocal(path) && (path == clean || path == "."+string(filepath.Separator)+clean)
+}
+
+var screenshotTime = regexp.MustCompile(`(?i) (AM|PM)\.`)
+
+// existingFilePath tries the original spelling first, including dangling links
+// and directories. Only a missing entry can fall back to another spelling.
+func (r *Registry) existingFilePath(ctx context.Context, path string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	_, originalErr := r.root.Lstat(path)
+	if originalErr == nil || !errors.Is(originalErr, os.ErrNotExist) {
+		return path, originalErr
+	}
+	plainSpaces := strings.Map(func(ch rune) rune {
+		switch {
+		case ch == '\u00a0', ch >= '\u2000' && ch <= '\u200a', ch == '\u202f', ch == '\u205f', ch == '\u3000':
+			return ' '
+		}
+		return ch
+	}, path)
+	seen := map[string]bool{path: true}
+	for _, spelling := range []string{path, plainSpaces} {
+		decomposed := norm.NFD.String(spelling)
+		for _, candidate := range []string{
+			spelling, screenshotTime.ReplaceAllString(spelling, "\u202f$1."), decomposed,
+			strings.ReplaceAll(spelling, "'", "’"), strings.ReplaceAll(decomposed, "'", "’"),
+		} {
+			if seen[candidate] {
+				continue
+			}
+			seen[candidate] = true
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
+			if _, err := r.root.Lstat(candidate); !errors.Is(err, os.ErrNotExist) {
+				return candidate, err
+			}
+		}
+	}
+	return "", originalErr
 }
 
 func (r *Registry) prepareRead(_ context.Context, args arguments) (Action, error) {
@@ -27,6 +70,10 @@ func (r *Registry) prepareRead(_ context.Context, args arguments) (Action, error
 		return Action{}, errors.New("use a clean workspace-relative file path")
 	}
 	return Action{Apply: func(ctx context.Context) model.Outcome {
+		path, err := r.existingFilePath(ctx, path)
+		if err != nil {
+			return outcome(model.ToolFailed, err.Error())
+		}
 		file, _, err := readFile(r.root, path, true)
 		if err != nil {
 			return outcome(model.ToolFailed, err.Error())
@@ -84,10 +131,18 @@ func readFile(root *os.Root, path string, followLinks bool) ([]byte, os.FileInfo
 	return data, info, nil
 }
 
-func (r *Registry) prepareEdit(_ context.Context, args arguments) (Action, error) {
-	path, oldText, newText := args.text("path"), args.text("old_text"), args.text("new_text")
+func (r *Registry) prepareEdit(ctx context.Context, args arguments) (Action, error) {
+	oldText, newText := args.text("old_text"), args.text("new_text")
 	if oldText == "" || oldText == newText {
 		return Action{}, errors.New("old_text must be non-empty and differ from new_text")
+	}
+	path, ok := workspacePath(args.text("path"))
+	if !ok || path == "." {
+		return Action{}, errors.New("use a clean workspace-relative file path")
+	}
+	path, err := r.existingFilePath(ctx, path)
+	if err != nil {
+		return Action{}, err
 	}
 	return r.prepareChange(path, true, func(before []byte) ([]byte, error) {
 		first := bytes.Index(before, []byte(oldText))
