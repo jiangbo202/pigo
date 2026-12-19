@@ -12,12 +12,13 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
-// Bubbles owns the draft and editing commands. Its textarea wraps U+3000 as
-// a one-cell ASCII space, so drafts containing it share a separate visual
-// layout for drawing, vertical movement, and locating the cursor.
+// Bubbles owns the draft and editing commands. Share a visual layout while
+// navigating and drawing multiline drafts or drafts with wide spaces.
 type promptEditor struct {
 	textarea.Model
 	prompt        func(int) string
+	value         string
+	valueKnown    bool
 	layout        *editorLayout
 	layoutChecked bool
 	top           int
@@ -30,6 +31,7 @@ type editorLayout struct {
 	width      int
 	rows       []editorRow
 	lineStarts []int
+	wrapped    map[string][]editorRow
 }
 
 type editorRow struct {
@@ -53,11 +55,20 @@ func (e *promptEditor) SetWidth(width int) {
 
 func (e *promptEditor) SetValue(value string) {
 	e.Model.SetValue(value)
+	e.valueKnown = false
 	e.layoutChecked, e.keepCell, e.top = false, false, 0
+}
+
+func (e *promptEditor) Value() string {
+	if !e.valueKnown {
+		e.value, e.valueKnown = e.Model.Value(), true
+	}
+	return e.value
 }
 
 func (e *promptEditor) Reset() {
 	e.Model.Reset()
+	e.value, e.valueKnown = "", true
 	e.layout, e.layoutChecked, e.keepCell, e.top = nil, false, false, 0
 }
 
@@ -106,12 +117,20 @@ func (e *promptEditor) Update(msg tea.Msg) tea.Cmd {
 			if e.moveVisual(1) {
 				return nil
 			}
+		case key.Matches(keys, e.KeyMap.CharacterBackward):
+			if e.moveCharacter(-1) {
+				return nil
+			}
+		case key.Matches(keys, e.KeyMap.CharacterForward):
+			if e.moveCharacter(1) {
+				return nil
+			}
 		}
 		e.keepCell = false
 	}
 	var cmd tea.Cmd
 	e.Model, cmd = e.Model.Update(msg)
-	e.layoutChecked = false
+	e.valueKnown, e.layoutChecked = false, false
 	return cmd
 }
 
@@ -121,17 +140,35 @@ func (e *promptEditor) visualLayout() *editorLayout {
 	}
 	e.layoutChecked = true
 	value := e.Value()
-	if !strings.ContainsRune(value, '\u3000') {
+	if e.LineCount() == 1 && !strings.ContainsRune(value, '\u3000') {
 		e.layout, e.top = nil, 0
 		return nil
 	}
 	if e.layout != nil && e.layout.value == value && e.layout.width == e.Width() {
 		return e.layout
 	}
-	layout := &editorLayout{value: value, width: e.Width()}
-	for line, text := range strings.Split(value, "\n") {
+	layout := &editorLayout{value: value, width: e.Width(), wrapped: make(map[string][]editorRow)}
+	var previous map[string][]editorRow
+	if e.layout != nil && e.layout.width == layout.width {
+		previous = e.layout.wrapped
+	}
+	line := 0
+	for text := range strings.SplitSeq(value, "\n") {
 		layout.lineStarts = append(layout.lineStarts, len(layout.rows))
-		layout.rows = appendEditorRows(layout.rows, text, line, layout.width)
+		rows := layout.wrapped[text]
+		if rows == nil {
+			rows = previous[text]
+			if rows == nil {
+				// A reused row should retain only its line, not a previous draft.
+				rows = wrapEditorLine(strings.Clone(text), layout.width)
+			}
+			layout.wrapped[text] = rows
+		}
+		for _, row := range rows {
+			row.line = line
+			layout.rows = append(layout.rows, row)
+		}
+		line++
 	}
 	layout.lineStarts = append(layout.lineStarts, len(layout.rows))
 	e.layout = layout
@@ -140,7 +177,8 @@ func (e *promptEditor) visualLayout() *editorLayout {
 
 // Wrap before a grapheme would overflow. A preceding space is a break
 // opportunity, but is kept verbatim and counted at its actual cell width.
-func appendEditorRows(rows []editorRow, text string, line, width int) []editorRow {
+func wrapEditorLine(text string, width int) []editorRow {
+	var rows []editorRow
 	start, startRune, position, cells := 0, 0, 0, 0
 	breakAt, breakRune, breakCells := 0, 0, 0
 	state := -1
@@ -150,10 +188,10 @@ func appendEditorRows(rows []editorRow, text string, line, width int) []editorRo
 		rest, state = remaining, nextState
 		if cells+clusterWidth > width && at > start {
 			if breakAt > start && cells-breakCells+clusterWidth <= width {
-				rows = append(rows, editorRow{text[start:breakAt], line, startRune, breakCells})
+				rows = append(rows, editorRow{text: text[start:breakAt], start: startRune, cells: breakCells})
 				start, startRune, cells = breakAt, breakRune, cells-breakCells
 			} else {
-				rows = append(rows, editorRow{text[start:at], line, startRune, cells})
+				rows = append(rows, editorRow{text: text[start:at], start: startRune, cells: cells})
 				start, startRune, cells = at, position, 0
 			}
 			breakAt = 0
@@ -164,10 +202,10 @@ func appendEditorRows(rows []editorRow, text string, line, width int) []editorRo
 			breakAt, breakRune, breakCells = len(text)-len(rest), position, cells
 		}
 	}
-	rows = append(rows, editorRow{text[start:], line, startRune, cells})
+	rows = append(rows, editorRow{text: text[start:], start: startRune, cells: cells})
 	if cells >= width {
 		// A cursor at the end of a full row needs its own terminal cell.
-		rows = append(rows, editorRow{line: line, start: position})
+		rows = append(rows, editorRow{start: position})
 	}
 	return rows
 }
@@ -250,6 +288,28 @@ func (e *promptEditor) moveVisual(delta int) bool {
 	}
 	e.SetPosition(row.line, row.columnAtCell(col))
 	e.preferredCell, e.keepCell = cell, true
+	return true
+}
+
+func (e *promptEditor) moveCharacter(delta int) bool {
+	layout := e.visualLayout()
+	if layout == nil {
+		return false
+	}
+	base := e.Model.LineInfo()
+	line, column := e.Line(), base.StartColumn+base.ColumnOffset+delta
+	lineEnd := func(line int) int {
+		last := layout.rows[layout.lineStarts[line+1]-1]
+		return last.start + utf8.RuneCountInString(last.text)
+	}
+	if column < 0 && line > 0 {
+		line--
+		column = lineEnd(line)
+	} else if column > lineEnd(line) && line+1 < e.LineCount() {
+		line++
+		column = 0
+	}
+	e.SetPosition(line, column)
 	return true
 }
 

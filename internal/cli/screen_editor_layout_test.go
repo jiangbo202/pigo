@@ -13,6 +13,38 @@ import (
 	"github.com/jiangbo202/pigo/internal/resources"
 )
 
+func TestOrdinaryDraftReusesLayoutAcrossNavigationAndEdits(t *testing.T) {
+	m := newScreen(t.Context(), invocation{App: App{Env: func(string) string { return "1" }}}, nil, resources.Theme{})
+	e := &m.editor
+	e.Focus()
+	e.SetWidth(16)
+	const first = "普通中文 路径 说明"
+	e.SetValue(first + "\n第二行文字\n第三行文字")
+	e.SetPosition(1, 2)
+	layout := e.visualLayout()
+	wrapped := &layout.wrapped[first][0]
+	e.Update(tea.KeyMsg{Type: tea.KeyUp})
+	e.View()
+	e.Update(tea.KeyMsg{Type: tea.KeyDown})
+	e.Update(tea.KeyMsg{Type: tea.KeyRight})
+	if e.visualLayout() != layout || e.Line() != 1 || e.LineInfo().ColumnOffset != 3 {
+		t.Fatalf("cursor navigation changed the layout or caret: line %d, %+v", e.Line(), e.LineInfo())
+	}
+	e.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("甲")})
+	updated := e.visualLayout()
+	if updated == layout || &updated.wrapped[first][0] != wrapped || !strings.Contains(e.View(), "第二行甲文字") {
+		t.Fatal("editing did not refresh the changed line and reuse the unchanged line")
+	}
+	e.SetWidth(25)
+	if wider := e.visualLayout(); wider == updated || &wider.wrapped[first][0] == wrapped || len(wider.wrapped[first]) != 1 {
+		t.Fatal("width change did not rewrap the draft")
+	}
+	e.Reset()
+	if e.visualLayout() != nil || e.Value() != "" || !strings.Contains(e.View(), e.Placeholder) {
+		t.Fatal("reset did not release the draft layout or restore the placeholder")
+	}
+}
+
 func TestEditorKeepsWideSpaceAndCaretAcrossWrappedRows(t *testing.T) {
 	m := newScreen(t.Context(), invocation{App: App{Env: func(string) string { return "1" }}}, nil, resources.Theme{})
 	m.editor.Focus()
