@@ -19,7 +19,7 @@ func (j *Journal) UsageSummary() UsageSummary {
 	var summary UsageSummary
 	for _, rec := range j.entries {
 		switch rec.Kind {
-		case Assistant, Summary, BranchSummary, CacheWarm:
+		case Assistant, Summary, BranchSummary, CacheWarm, UsageEntry:
 		case ToolResult:
 			// Most tools do not make model requests or have usage to report.
 			if rec.Usage == nil {

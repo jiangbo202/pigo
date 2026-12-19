@@ -88,8 +88,11 @@ func (j *Journal) AddBranchSummary(from, text string, usage *model.Usage) error 
 func (j *Journal) Head() string { return j.head }
 
 func (j *Journal) treeCheckpoint(id string) bool {
-	kind := j.nodes[id].Kind
-	return j.checkpoint(id) && kind != Model && kind != Summary && kind != Shell && kind != ContextEdit && kind != PromptCheckpoint && kind != CacheWarm
+	switch j.nodes[id].Kind {
+	case Model, Summary, Shell, ContextEdit, PromptCheckpoint, CacheWarm, UsageEntry:
+		return false
+	}
+	return j.checkpoint(id)
 }
 
 // Draft holds the editable text and already-captured images of a user message.

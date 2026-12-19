@@ -509,8 +509,12 @@ func (j *Journal) importPi(lines [][]byte) error {
 				messageIDs[entry.ID] = j.head
 			}
 		case "usage":
-			if entry.Kind == string(CacheWarm) && entry.Usage != nil {
-				if err := j.append(Record{Kind: CacheWarm, Usage: entry.Usage.modelUsage()}); err != nil {
+			if usage := entry.Usage.modelUsage(); usage != nil {
+				record := Record{Kind: UsageEntry, Value: entry.Kind, Usage: usage}
+				if entry.Kind == string(CacheWarm) {
+					record.Kind, record.Value = CacheWarm, ""
+				}
+				if err := j.append(record); err != nil {
 					return err
 				}
 			}

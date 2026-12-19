@@ -236,17 +236,20 @@ func TestPiImportPreservesSummaryUsageInHTML(t *testing.T) {
 	}
 }
 
-func TestPiImportCountsCacheWarmingAndToolUsageOnce(t *testing.T) {
+func TestPiImportCountsExtensionCacheWarmingAndToolUsageOnce(t *testing.T) {
 	const history = `{"type":"session","version":3,"id":"fixture"}
 {"type":"usage","id":"warm","parentId":null,"kind":"cache_warm","provider":"anthropic","model":"fixture","usage":{"input":8,"output":0,"cacheRead":80,"cacheWrite":12,"totalTokens":100,"cost":{"total":0.01}}}
 {"type":"message","id":"u","parentId":"warm","message":{"role":"user","content":"中文会话"}}
 {"type":"message","id":"a","parentId":"u","message":{"role":"assistant","content":[{"type":"toolCall","id":"x","name":"read","arguments":{"path":"x"}},{"type":"toolCall","id":"y","name":"read","arguments":{"path":"y"}}],"usage":{"input":10,"output":5,"cacheRead":2,"cacheWrite":3,"totalTokens":20,"cost":{"total":0.001}}}}
 {"type":"usage","id":"warm2","parentId":"a","kind":"cache_warm","provider":"anthropic","model":"fixture","usage":{"input":8,"output":0,"cacheRead":80,"cacheWrite":12,"totalTokens":100,"cost":{"total":0.01}}}
-{"type":"message","id":"r","parentId":"warm2","message":{"role":"toolResult","toolCallId":"x","toolName":"read","content":"已记录用量的工具结果","usage":{"input":30,"output":7,"cacheRead":20,"cacheWrite":4,"totalTokens":61,"cost":{"total":0.003}}}}
+{"type":"usage","id":"sub1","parentId":"warm2","kind":"subagent","provider":"subagent-provider","model":"subagent-model","note":"child request","usage":{"input":10,"output":20,"cacheRead":30,"cacheWrite":40,"totalTokens":100,"cost":{"total":0.012}}}
+{"type":"message","id":"r","parentId":"sub1","message":{"role":"toolResult","toolCallId":"x","toolName":"read","content":"已记录用量的工具结果","usage":{"input":30,"output":7,"cacheRead":20,"cacheWrite":4,"totalTokens":61,"cost":{"total":0.003}}}}
 {"type":"message","id":"r2","parentId":"r","message":{"role":"toolResult","toolCallId":"y","toolName":"read","content":"普通工具结果"}}
 {"type":"message","id":"done","parentId":"r2","message":{"role":"assistant","content":"最终回复","usage":{"input":14,"output":6,"cacheRead":4,"cacheWrite":1,"totalTokens":25,"cost":{"total":0.002}}}}
-{"type":"usage","id":"warm3","parentId":"warm","kind":"cache_warm","provider":"anthropic","model":"fixture","usage":{"input":8,"output":0,"cacheRead":80,"cacheWrite":12,"totalTokens":100,"cost":{"total":0.01}}}
-{"type":"custom","id":"back","parentId":"done","customType":"fixture"}
+{"type":"usage","id":"extra","parentId":"done","kind":"vendor:aux-scan","provider":"fixture","model":"aux","usage":{"input":4,"output":2,"cacheRead":6,"cacheWrite":0,"totalTokens":12,"cost":{"total":0.004}}}
+{"type":"usage","id":"sub2","parentId":"warm","kind":"subagent","provider":"subagent-provider","model":"subagent-model","note":"child request","usage":{"input":10,"output":20,"cacheRead":30,"cacheWrite":40,"totalTokens":100,"cost":{"total":0.012}}}
+{"type":"usage","id":"warm3","parentId":"sub2","kind":"cache_warm","provider":"anthropic","model":"fixture","usage":{"input":8,"output":0,"cacheRead":80,"cacheWrite":12,"totalTokens":100,"cost":{"total":0.01}}}
+{"type":"custom","id":"back","parentId":"extra","customType":"fixture"}
 `
 	store := Store{Dir: t.TempDir(), Flat: true}
 	workspace := t.TempDir()
@@ -260,28 +263,37 @@ func TestPiImportCountsCacheWarmingAndToolUsageOnce(t *testing.T) {
 	defer j.Close()
 
 	usage := j.UsageSummary()
-	if usage.Total.TotalTokens != 406 || usage.Total.InputTokens != 388 || usage.Total.OutputTokens != 18 ||
-		usage.Total.CacheReadTokens != 266 || usage.Total.CacheWriteTokens != 44 || usage.Latest.TotalTokens != 25 ||
-		usage.CostLabel() != "~$0.0360" {
+	if usage.Total.TotalTokens != 618 || usage.Total.InputTokens != 558 || usage.Total.OutputTokens != 60 ||
+		usage.Total.CacheReadTokens != 332 || usage.Total.CacheWriteTokens != 124 || usage.Latest.TotalTokens != 25 ||
+		usage.CostLabel() != "~$0.0640" {
 		t.Fatalf("unexpected imported usage: %+v", usage)
 	}
+	categories := make(map[string]int)
+	for _, record := range j.entries {
+		if record.Kind == UsageEntry {
+			categories[record.Value]++
+		}
+	}
+	if categories["subagent"] != 2 || categories["vendor:aux-scan"] != 1 || len(categories) != 2 {
+		t.Fatalf("unexpected imported extension usage categories: %v", categories)
+	}
 	if messages := j.Messages(); len(messages) != 5 || messages[2].Outcome == nil || messages[3].Outcome == nil {
-		t.Fatalf("cache warming disrupted the conversation or pending tools: %s", transcript(messages))
+		t.Fatalf("usage records disrupted the conversation or pending tools: %s", transcript(messages))
 	}
 	for _, entry := range j.Tree("all") {
-		if entry.Kind == CacheWarm {
-			t.Fatal("cache warming appeared in the conversation tree")
+		if entry.Kind == CacheWarm || entry.Kind == UsageEntry {
+			t.Fatal("a usage record appeared in the conversation tree")
 		}
 	}
 	var html bytes.Buffer
 	must(t, j.ExportHTML(&html))
 	for _, want := range []string{
-		"<dt>Total tokens</dt><dd>406</dd>",
-		"<dt>Input tokens (including cache)</dt><dd>388</dd>",
-		"<dt>Output tokens</dt><dd>18</dd>",
-		"<dt>Cache read tokens</dt><dd>266</dd>",
-		"<dt>Cache write tokens</dt><dd>44</dd>",
-		"<dt>Estimated token cost</dt><dd>~$0.0360</dd>",
+		"<dt>Total tokens</dt><dd>618</dd>",
+		"<dt>Input tokens (including cache)</dt><dd>558</dd>",
+		"<dt>Output tokens</dt><dd>60</dd>",
+		"<dt>Cache read tokens</dt><dd>332</dd>",
+		"<dt>Cache write tokens</dt><dd>124</dd>",
+		"<dt>Estimated token cost</dt><dd>~$0.0640</dd>",
 		"已记录用量的工具结果", "普通工具结果", "最终回复",
 	} {
 		if !strings.Contains(html.String(), want) {
