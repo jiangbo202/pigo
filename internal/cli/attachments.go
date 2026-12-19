@@ -26,7 +26,6 @@ import (
 
 const (
 	maxAttachmentText   = 128 << 10
-	maxImageInput       = 16 << 20
 	maxAttachmentImages = 2
 	imageSuffix         = `\.(?:png|jpe?g|webp|gif|bmp)`
 )
@@ -263,7 +262,7 @@ func readPromptFile(root *os.Root, name string, remaining int) (model.Block, err
 	}
 	limit := remaining
 	if isImage {
-		limit = maxImageInput
+		limit = model.MaxImageInputBytes
 	}
 	if limit <= 0 || info.Size() > int64(limit) {
 		return model.Block{}, errors.New("attachment exceeds the size limit")
@@ -360,9 +359,9 @@ ObjC.unwrap(png.base64EncodedStringWithOptions(0))`
 	if err := cmd.Start(); err != nil {
 		return model.Block{}, errNoClipboardImage
 	}
-	maxBytes := maxImageInput
+	maxBytes := model.MaxImageInputBytes
 	if runtime.GOOS == "darwin" {
-		maxBytes = base64.StdEncoding.EncodedLen(maxImageInput) + 16
+		maxBytes = base64.StdEncoding.EncodedLen(model.MaxImageInputBytes) + 16
 	}
 	data, err := io.ReadAll(io.LimitReader(output, int64(maxBytes)+1))
 	output.Close()

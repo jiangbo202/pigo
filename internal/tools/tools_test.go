@@ -1,9 +1,14 @@
 package tools
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"image"
+	"image/color"
+	"image/gif"
+	"image/png"
 	"os"
 	"path/filepath"
 	"strings"
@@ -79,6 +84,59 @@ func TestRead(t *testing.T) {
 		if got.Status != tc.status || got.Truncated != tc.truncated || !strings.Contains(got.Output, tc.output) {
 			t.Errorf("read(%s) = %+v", tc.args, got)
 		}
+	}
+}
+
+func TestReadProjectImagesWithResolvedNames(t *testing.T) {
+	r, dir := openTestRegistry(t, Policy{})
+	if err := os.Mkdir(filepath.Join(dir, "项目 图像"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	const pngName = "项目 图像/截图 甲.png"
+	const gifName = "项目 图像/截图 乙"
+	var pngBytes, gifBytes bytes.Buffer
+	img := image.NewRGBA(image.Rect(0, 0, 2, 2))
+	img.Set(0, 0, color.RGBA{R: 255, A: 255})
+	if err := png.Encode(&pngBytes, img); err != nil {
+		t.Fatal(err)
+	}
+	img.Set(0, 0, color.RGBA{B: 255, A: 255})
+	if err := gif.Encode(&gifBytes, img, nil); err != nil {
+		t.Fatal(err)
+	}
+	put(t, filepath.Join(dir, pngName), pngBytes.String(), 0600)
+	put(t, filepath.Join(dir, gifName), gifBytes.String(), 0600)
+	first := invoke(r, t.Context(), "read", `{"path":"项目　图像/截图 甲.png"}`)
+	second := invoke(r, t.Context(), "read", `{"path":"项目 图像/截图 乙","start_line":2}`)
+	for _, tc := range []struct {
+		result model.Outcome
+		path   string
+	}{
+		{first, pngName}, {second, gifName},
+	} {
+		if tc.result.Status != model.ToolOK || tc.result.Output != "Read image file "+tc.path+" [image/png]" ||
+			len(tc.result.Images) != 1 || !tc.result.ValidPayload() {
+			t.Fatalf("incorrect image result for %s: %s %s", tc.path, tc.result.Status, tc.result.Output)
+		}
+	}
+	if bytes.Equal(first.Images[0].Data, second.Images[0].Data) {
+		t.Fatal("distinct image reads returned identical data")
+	}
+	put(t, filepath.Join(dir, "伪装.png"), "BM 普通文本\n第二行\n", 0600)
+	if got := invoke(r, t.Context(), "read", `{"path":"伪装.png","start_line":2}`); got.Status != model.ToolOK || got.Output != "第二行\n" || len(got.Images) != 0 {
+		t.Fatalf("image detection changed text reads: %+v", got)
+	}
+	put(t, filepath.Join(dir, "损坏的图片.png"), pngBytes.String()[:12], 0600)
+	if got := invoke(r, t.Context(), "read", `{"path":"损坏的图片.png"}`); got.Status != model.ToolFailed || !strings.Contains(got.Output, "损坏的图片.png") || len(got.Images) != 0 {
+		t.Fatalf("invalid image should report its path without a payload: %+v", got)
+	}
+	outside := filepath.Join(t.TempDir(), "outside.png")
+	put(t, outside, pngBytes.String(), 0600)
+	if err := os.Symlink(outside, filepath.Join(dir, "逃逸 PNG.png")); err != nil {
+		t.Fatal(err)
+	}
+	if got := invoke(r, t.Context(), "read", `{"path":"逃逸 PNG.png"}`); got.Status != model.ToolFailed || len(got.Images) != 0 {
+		t.Fatalf("out-of-workspace image was read: %+v", got)
 	}
 }
 

@@ -24,6 +24,8 @@
 
 内置 `read` 和 `edit` 优先查找原样输入的工作区相对路径，文件不存在时再尝试 macOS 常见文件名拼写和 Unicode 空格变体。`write` 按原样使用文件名。
 
+`read` 也可以读取工作区里的 PNG、JPEG、WebP、GIF 和 BMP，工具结果会带上实际命中的文件名和图片。行号范围用于读取文本。
+
 Pigo CLI 默认直接执行模型请求的 Bash 命令。用 `pigo --allow-bash=false` 启动可恢复逐次确认，或在用户级 `settings.json` 中设置 `"permissions": {"bash": false}`。无审批界面时，这项设置会禁用模型的 Bash 工具。若只想审批特定命令，可以安装 [Bash 审批示例](extensions.md#bash-审批示例)。内置文件修改工具有各自的审批设置。Go SDK 仍通过 `AllowBash` 或用户设置启用 Bash。
 
 已有会话按工作目录保存在 `~/.pigo/agent/sessions/`。JSONL 保存会话，旁边的 `.jsonl.changes` 目录保存撤销所需的文件记录。需要保留撤销能力时一起备份，列表索引可以重建。要临时运行，可加 `--no-session`。 [会话索引](message-system/session-tree.md#会话列表与索引)

@@ -187,7 +187,7 @@ func Open(workspace string, policy Policy) (*Registry, error) {
 	}
 	r := &Registry{root: root, policy: policy}
 	path := parameter{"path", "Workspace-relative file path", "string", true, 4096}
-	r.register("read", "Read a UTF-8 project file. Lines are 1-based and end_line is inclusive.", Read, r.prepareRead,
+	r.register("read", "Read a UTF-8 project file or a supported image. Text lines are 1-based and end_line is inclusive.", Read, r.prepareRead,
 		path, parameter{"start_line", "First line", "integer", false, maxFileBytes},
 		parameter{"end_line", "Last line", "integer", false, maxFileBytes})
 	r.register("edit", "Replace one unique, exact text match in an existing UTF-8 file.", Write, r.prepareEdit,

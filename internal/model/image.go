@@ -13,6 +13,9 @@ import (
 	"slices"
 )
 
+// MaxImageInputBytes bounds the raw bytes read for a local image attachment.
+const MaxImageInputBytes = 16 << 20
+
 func NormalizeImage(raw []byte) (*Image, error) {
 	cfg, format, err := image.DecodeConfig(bytes.NewReader(raw))
 	if err != nil || !slices.Contains([]string{"png", "jpeg", "webp", "gif", "bmp"}, format) || cfg.Width <= 0 || cfg.Height <= 0 ||

@@ -220,6 +220,10 @@ func (v *transcript) tool(out *model.Outcome, secrets []string) {
 		mark = v.style(mark, color)
 	}
 	fmt.Fprintf(output, "%s %s%s\n", mark, name, shellElapsed(out))
+	if out.Name == "read" && out.Status == model.ToolOK && len(out.Images) != 0 {
+		fmt.Fprintln(output, "  "+text)
+		return
+	}
 	if text == "" || out.Status == model.ToolOK && !panel {
 		return
 	}

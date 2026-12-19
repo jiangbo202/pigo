@@ -1,12 +1,14 @@
 package tools
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -74,26 +76,69 @@ func (r *Registry) prepareRead(_ context.Context, args arguments) (Action, error
 		if err != nil {
 			return outcome(model.ToolFailed, err.Error())
 		}
-		file, _, err := readFile(r.root, path, true)
+		file, _, err := openRegularFile(r.root, path, true)
 		if err != nil {
 			return outcome(model.ToolFailed, err.Error())
 		}
-		lines := bytes.SplitAfter(file, []byte("\n"))
-		if len(lines) > 1 && len(lines[len(lines)-1]) == 0 {
-			lines = lines[:len(lines)-1]
-		}
-		start := args.integer("start_line", 1)
-		end := args.integer("end_line", len(lines))
-		if end < start || end > len(lines) {
-			return outcome(model.ToolFailed, fmt.Sprintf("line range is outside the file (%d lines)", len(lines)))
-		}
-		data := bytes.Join(lines[start-1:end], nil)
-		text, truncated := boundedText(data, maxReadBytes)
-		return model.Outcome{Status: model.ToolOK, Output: text, Truncated: truncated}
+		defer file.Close()
+		return readProjectFile(ctx, file, path, args)
 	}}, nil
 }
 
-func readFile(root *os.Root, path string, followLinks bool) ([]byte, os.FileInfo, error) {
+func readProjectFile(ctx context.Context, file io.Reader, path string, args arguments) model.Outcome {
+	input := bufio.NewReader(file)
+	header, err := input.Peek(512) // The content sniffer uses at most 512 bytes.
+	if err != nil && err != io.EOF {
+		return outcome(model.ToolFailed, err.Error())
+	}
+	limit := maxFileBytes
+	mime := http.DetectContentType(header)
+	switch mime {
+	case "image/png", "image/jpeg", "image/webp", "image/gif":
+		limit = model.MaxImageInputBytes
+	case "image/bmp":
+		// The two-byte BMP signature is also the valid text prefix "BM".
+		if bytes.ContainsRune(header, 0) {
+			limit = model.MaxImageInputBytes
+		}
+	}
+	data, err := readFileBytes(input, limit)
+	if err != nil {
+		return outcome(model.ToolFailed, err.Error())
+	}
+	textFile := isTextFile(data)
+	if !textFile && limit == model.MaxImageInputBytes {
+		if err := ctx.Err(); err != nil {
+			return outcome(model.ToolFailed, err.Error())
+		}
+		image, err := model.NormalizeImage(data)
+		if err != nil {
+			return outcome(model.ToolFailed, fmt.Sprintf("Cannot read image file %s [%s]: %v", path, mime, err))
+		}
+		return model.Outcome{
+			Status: model.ToolOK, Output: fmt.Sprintf("Read image file %s [%s]", path, image.MediaType), Images: []model.Image{*image},
+		}
+	}
+	if len(data) > maxFileBytes {
+		return outcome(model.ToolFailed, "file exceeds the 1 MiB limit")
+	}
+	if !textFile {
+		return outcome(model.ToolFailed, "file is not UTF-8 text")
+	}
+	lines := bytes.SplitAfter(data, []byte("\n"))
+	if len(lines) > 1 && len(lines[len(lines)-1]) == 0 {
+		lines = lines[:len(lines)-1]
+	}
+	start := args.integer("start_line", 1)
+	end := args.integer("end_line", len(lines))
+	if end < start || end > len(lines) {
+		return outcome(model.ToolFailed, fmt.Sprintf("line range is outside the file (%d lines)", len(lines)))
+	}
+	text, truncated := boundedText(bytes.Join(lines[start-1:end], nil), maxReadBytes)
+	return model.Outcome{Status: model.ToolOK, Output: text, Truncated: truncated}
+}
+
+func openRegularFile(root *os.Root, path string, followLinks bool) (*os.File, os.FileInfo, error) {
 	stat := root.Lstat
 	if followLinks {
 		stat = root.Stat
@@ -110,22 +155,40 @@ func readFile(root *os.Root, path string, followLinks bool) ([]byte, os.FileInfo
 	if err != nil {
 		return nil, nil, err
 	}
-	defer file.Close()
 	info, err := file.Stat()
-	if err != nil {
-		return nil, nil, err
-	}
-	if !os.SameFile(expected, info) || !info.Mode().IsRegular() {
+	if err != nil || !os.SameFile(expected, info) || !info.Mode().IsRegular() {
+		file.Close()
 		return nil, nil, errors.New("file changed during open")
 	}
-	data, err := io.ReadAll(io.LimitReader(file, maxFileBytes+1))
+	return file, info, nil
+}
+
+func readFileBytes(file io.Reader, limit int) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(file, int64(limit)+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > limit {
+		return nil, fmt.Errorf("file exceeds the %d MiB limit", limit>>20)
+	}
+	return data, nil
+}
+
+func isTextFile(data []byte) bool {
+	return utf8.Valid(data) && !bytes.ContainsRune(data, 0)
+}
+
+func readFile(root *os.Root, path string, followLinks bool) ([]byte, os.FileInfo, error) {
+	file, info, err := openRegularFile(root, path, followLinks)
 	if err != nil {
 		return nil, nil, err
 	}
-	if len(data) > maxFileBytes {
-		return nil, nil, errors.New("file exceeds the 1 MiB limit")
+	defer file.Close()
+	data, err := readFileBytes(file, maxFileBytes)
+	if err != nil {
+		return nil, nil, err
 	}
-	if !utf8.Valid(data) || bytes.ContainsRune(data, 0) {
+	if !isTextFile(data) {
 		return nil, nil, errors.New("file is not UTF-8 text")
 	}
 	return data, info, nil
