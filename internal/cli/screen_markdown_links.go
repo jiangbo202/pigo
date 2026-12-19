@@ -14,9 +14,7 @@ import (
 
 	glamouransi "github.com/charmbracelet/glamour/ansi"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/ast"
-	"github.com/yuin/goldmark/extension"
 	"github.com/yuin/goldmark/parser"
 	"github.com/yuin/goldmark/renderer"
 	"github.com/yuin/goldmark/text"
@@ -86,23 +84,36 @@ func localMarkdownURL(cwd, destination string) string {
 }
 
 type terminalMarkdown struct {
-	markdown goldmark.Markdown
+	parser   parser.Parser
+	renderer renderer.Renderer
+	stream   streamingMarkdown
 	cwd      string
 	color    bool
 }
 
 func markdownWithFileLinks(options glamouransi.Options, cwd string, color bool) *terminalMarkdown {
-	md := goldmark.New(
-		goldmark.WithExtensions(extension.GFM, extension.DefinitionList),
-		goldmark.WithParserOptions(parser.WithAutoHeadingID()),
-		goldmark.WithRenderer(renderer.NewRenderer(renderer.WithNodeRenderers(util.Prioritized(glamouransi.NewRenderer(options), 1000)))),
-	)
-	return &terminalMarkdown{markdown: md, cwd: cwd, color: color}
+	return &terminalMarkdown{
+		parser:   newTerminalMarkdownParser(),
+		renderer: renderer.NewRenderer(renderer.WithNodeRenderers(util.Prioritized(glamouransi.NewRenderer(options), 1000))),
+		cwd:      cwd,
+		color:    color,
+	}
 }
 
 func (m *terminalMarkdown) Render(value string) (string, error) {
-	source := []byte(terminalText(value))
-	doc := m.markdown.Parser().Parse(text.NewReader(source))
+	return m.render(value, false)
+}
+
+func (m *terminalMarkdown) render(value string, streaming bool) (string, error) {
+	value = terminalText(value)
+	source := []byte(value)
+	reader := text.NewReader(source)
+	var doc ast.Node
+	if streaming && len(source) >= minStreamingMarkdownBytes {
+		doc = m.stream.parse(value, reader)
+	} else {
+		doc = m.parser.Parse(reader)
+	}
 	var nodes []*ast.Link
 	_ = ast.Walk(doc, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
 		if link, ok := node.(*ast.Link); ok && entering {
@@ -138,7 +149,7 @@ func (m *terminalMarkdown) Render(value string) (string, error) {
 		parent.RemoveChild(parent, link)
 	}
 	var output bytes.Buffer
-	if err := m.markdown.Renderer().Render(&output, source, doc); err != nil {
+	if err := m.renderer.Render(&output, source, doc); err != nil {
 		return "", err
 	}
 	return safeMarkdownOutput(strings.Trim(output.String(), "\n"), m.color, targets), nil

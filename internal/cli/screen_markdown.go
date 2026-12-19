@@ -71,6 +71,9 @@ func (l *transcriptLog) append(chunk screenOutput) {
 		last.text += chunk.text
 		last.rendered = ""
 	} else {
+		if l.renderer != nil {
+			l.renderer.stream = streamingMarkdown{}
+		}
 		l.chunks = append(l.chunks, transcriptChunk{screenOutput: chunk})
 	}
 	l.size += len(chunk.text)
@@ -260,7 +263,7 @@ func (l *transcriptLog) renderParts(width int, color, source, hideThinking, incl
 			continue
 		}
 		if part.rendered == "" {
-			rendered, err := l.renderer.Render(part.text)
+			rendered, err := l.renderer.render(part.text, i == len(l.chunks)-1)
 			if err != nil || strings.TrimSpace(ansi.Strip(rendered)) == "" {
 				part.rendered = part.text
 			} else {
