@@ -321,7 +321,7 @@ func (m *screen) append(value string) {
 
 func (m *screen) savedHistory(active *session.Journal, focus *session.SearchHit) screenHistory {
 	if active == nil {
-		return screenHistory{log: transcriptLog{imageMode: terminalPreviewMode(m.run.Env)}}
+		return screenHistory{log: transcriptLog{imageMode: terminalPreviewMode(m.run.Env), workspace: m.run.workspace.CWD}}
 	}
 	records := active.ConversationRecords()
 	var inputs []string
@@ -378,7 +378,7 @@ func (m *screen) savedHistory(active *session.Journal, focus *session.SearchHit)
 		}
 	}
 	slices.Reverse(tail)
-	log := transcriptLog{imageMode: terminalPreviewMode(m.run.Env)}
+	log := transcriptLog{imageMode: terminalPreviewMode(m.run.Env), workspace: m.run.workspace.CWD}
 	if focus != nil && !focused {
 		for _, record := range records {
 			if record.ID == focus.MessageID {

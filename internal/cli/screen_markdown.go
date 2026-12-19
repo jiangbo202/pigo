@@ -2,13 +2,11 @@ package cli
 
 import (
 	"fmt"
-	"regexp"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/atotto/clipboard"
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/glamour"
 	glamouransi "github.com/charmbracelet/glamour/ansi"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/jiangbo202/pigo/internal/model"
@@ -46,7 +44,8 @@ type transcriptLog struct {
 	size         int
 	width        int
 	color        bool
-	renderer     *glamour.TermRenderer
+	renderer     *terminalMarkdown
+	workspace    string
 	prefix       transcriptPrefix
 	imageMode    imagePreviewMode
 	previewWidth int
@@ -139,7 +138,7 @@ func (l *transcriptLog) renderFrame(width int, color, source, hideThinking bool,
 func (l *transcriptLog) renderParts(width int, color, source, hideThinking, includePrivate bool, layout *transcriptLayout) ([]string, string) {
 	if !source && (l.renderer == nil || l.width != width || l.color != color) {
 		l.width, l.color = width, color
-		l.renderer = newMarkdownRenderer(width, color)
+		l.renderer = newMarkdownRenderer(width, color, l.workspace)
 		for i := range l.chunks {
 			if l.chunks[i].markdown {
 				l.chunks[i].rendered = ""
@@ -176,7 +175,7 @@ func (l *transcriptLog) renderParts(width int, color, source, hideThinking, incl
 		if layout != nil {
 			layout.start(textChunk, noPanel, output.String())
 		}
-		output.WriteString(ansi.Wrap(strings.ReplaceAll(text.String(), "\t", "    "), width, ""))
+		output.WriteString(isolateFileLinkRows(ansi.Wrap(strings.ReplaceAll(text.String(), "\t", "    "), width, "")))
 		text.Reset()
 	}
 	for i := start; i < len(l.chunks); i++ {
@@ -269,11 +268,6 @@ func (l *transcriptLog) renderParts(width int, color, source, hideThinking, incl
 				if strings.HasSuffix(part.text, "\n") {
 					part.rendered += "\n"
 				}
-				if color {
-					part.rendered = safeMarkdownOutput(part.rendered)
-				} else {
-					part.rendered = terminalText(ansi.Strip(part.rendered))
-				}
 			}
 		}
 		text.WriteString(part.rendered)
@@ -313,7 +307,7 @@ func renderPanel(output *strings.Builder, value string, width int, color bool, p
 	}
 }
 
-func newMarkdownRenderer(width int, color bool) *glamour.TermRenderer {
+func newMarkdownRenderer(width int, color bool, workspace string) *terminalMarkdown {
 	enabled := true
 	teal, orange, muted := "44", "215", "245"
 	quote := "│ "
@@ -342,27 +336,9 @@ func newMarkdownRenderer(width int, color bool) *glamour.TermRenderer {
 	} else {
 		styles.CodeBlock.Theme = ""
 	}
-	renderer, _ := glamour.NewTermRenderer(glamour.WithStyles(styles), glamour.WithColorProfile(profile),
-		glamour.WithWordWrap(max(8, width)), glamour.WithPreservedNewLines())
-	return renderer
-}
-
-var markdownSGR = regexp.MustCompile("\x1b\\[[0-9;:]*m")
-
-// Keep the renderer's text styling and neutralize other terminal controls.
-func safeMarkdownOutput(value string) string {
-	var result strings.Builder
-	start := 0
-	for _, span := range markdownSGR.FindAllStringIndex(value, -1) {
-		result.WriteString(terminalText(value[start:span[0]]))
-		result.WriteString(value[span[0]:span[1]])
-		start = span[1]
-	}
-	result.WriteString(terminalText(value[start:]))
-	if start > 0 {
-		result.WriteString("\x1b[0m")
-	}
-	return result.String()
+	return markdownWithFileLinks(glamouransi.Options{
+		WordWrap: max(8, width), ColorProfile: profile, Styles: styles, PreserveNewLines: true,
+	}, workspace, color)
 }
 
 type copyReplyResult string
