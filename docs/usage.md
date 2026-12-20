@@ -8,10 +8,12 @@
 | --- | --- |
 | 查看交互命令和 CLI 参数 | 交互中输入 `/help`，或运行 `pigo --help` |
 | 引用项目文件 | 用 `@` 选择文件，Pigo 在发送时读取文件快照 |
+| 用外部编辑器修改草稿 | 按 Ctrl+G，或输入 `/editor` |
 | 在任务运行中补充指令 | 按 Enter 发送 Steering |
 | 排队等当前任务完成后再发送 | 按 Alt+Enter |
 | 继续之前的任务 | 用 `/resume` 选择会话，或在原目录运行 `pigo --continue` |
 | 浏览分支或手动压缩旧历史 | 使用 `/tree` 或 `/compact` |
+| 查看用量、导入或导出会话 | 使用 `/session`、`/import` 或 `/export`。 [会话导入、导出和用量](#会话导入导出和用量) |
 | 查看文件修改或撤销某一项 | 使用 `/changes` 或 `/undo CHANGE_ID --apply` |
 | 配置本地模型或查看设置来源 | 运行 `pigo model add --help` 或 `pigo config show` |
 | 排查配置、会话和扩展问题 | 运行 `pigo doctor` |
@@ -20,11 +22,15 @@
 
 文件名本身以 `@` 开头时，引用包含两个 `@`，例如 `@@types/global.d.ts`。中文标点和全角空格之后也可以输入 `@` 打开补全，选中的路径会保留文件名原有的空格。
 
+空闲时按 Ctrl+G 可用 `VISUAL` 指定的编辑器修改当前草稿，未设置时使用 `EDITOR`。编辑器退出后将内容填回输入框，由你决定何时发送。全屏模式在编辑期间会把会话历史留在终端回滚区。全屏调整窗口大小时会保留阅读位置。可用 Page Up、Page Down 或鼠标滚轮翻阅，按 **Control + Fn（🌐）+ →**（macOS）或 **Ctrl+End** 回到最新消息。
+
 支持 OSC 8 超链接的终端可以打开 Markdown 回复中的本地文件链接。相对路径从工作目录解析，`:12` 或 `#L12` 等行号后缀仍可写在链接里。含空格的路径可用 `[说明](<文档/使用 指南.md:12>)`。
 
 内置 `read` 和 `edit` 优先查找原样输入的工作区相对路径，文件不存在时再尝试 macOS 常见文件名拼写和 Unicode 空格变体。`write` 按原样使用文件名。
 
 `read` 也可以读取工作区里的 PNG、JPEG、WebP、GIF 和 BMP，工具结果会带上实际命中的文件名和图片。行号范围用于读取文本。
+
+在 `/model` 中可用 `opus55`、`55opus` 等简写搜索模型，也可以加供应商缩小范围。按 Enter 切换当前会话的模型，按 Ctrl+S 同时保存为新会话的默认模型。
 
 Pigo CLI 默认直接执行模型请求的 Bash 命令。用 `pigo --allow-bash=false` 启动可恢复逐次确认，或在用户级 `settings.json` 中设置 `"permissions": {"bash": false}`。无审批界面时，这项设置会禁用模型的 Bash 工具。若只想审批特定命令，可以安装 [Bash 审批示例](extensions.md#bash-审批示例)。内置文件修改工具有各自的审批设置。Go SDK 仍通过 `AllowBash` 或用户设置启用 Bash。
 
@@ -34,9 +40,7 @@ Pigo CLI 默认直接执行模型请求的 Bash 命令。用 `pigo --allow-bash=
 
 在 `/tree` 里选中旧用户消息，会回到该消息之前，并把原文放回输入框。编辑后发送即可在同一会话创建新分支。选中助手消息时，从该回复之后继续。选用 `Switch with summary` 可以把离开分支的摘要带到目标位置。会话树切换对话历史，磁盘上的工作区文件保留当前状态。
 
-`/session` 和 HTML 导出页首显示会话各分支的已记录用量，包括模型回复、压缩、分支摘要，以及从 Pi 导入的工具结果、缓存预热和扩展写入的 `usage` 记录（如 `subagent`）。输入 token 包含缓存读写，读写数量另列。只有部分请求记录了费用时，估算金额标为 `partial`。导出的对话正文使用所选分支。
-
-从 `/tree` 查到消息 ID 后，可用 `/context-edit ID TEXT` 替换当前分支发给模型的内容，或用 `/context-edit ID --omit` 隐藏该消息。原始消息保留在会话记录里。RPC 对应 `session/context_edit`，参数为 `id` 和 `text`，`text: null` 表示隐藏。`/import PATH` 导入 Pi v3 会话时会保留上下文编辑、压缩保留边界，以及压缩和分支摘要已记录的 token、缓存读写与总费用。
+从 `/tree` 查到消息 ID 后，可用 `/context-edit ID TEXT` 替换当前分支发给模型的内容，或用 `/context-edit ID --omit` 隐藏该消息。原始消息保留在会话记录里。RPC 对应 `session/context_edit`，参数为 `id` 和 `text`，`text: null` 表示隐藏。
 
 任务默认没有固定的模型轮数或总时长上限。可在 `settings.json` 的 `limits` 对象中设置 `turns` 或 `seconds`。工具调用次数和输出大小各有独立上限。
 
@@ -49,6 +53,22 @@ Pigo CLI 默认直接执行模型请求的 Bash 命令。用 `pigo --allow-bash=
 系统提示和工具定义发生变更时，Pigo 会在当前分支保存快照。JSONL 导出的 `prompt_snapshot` 记录和 RPC 的 `session/snapshot` 可用于查看历史配置。恢复分支后，新请求使用当前系统提示和工具权限。
 
 工具返回的图片与原工具调用一起保存，可在终端历史和 HTML 导出中查看。支持图片输入的模型可以读取这些图片。JSON 和 RPC 的 `tool_finished` 事件随工具结果发送图片和结构化详情。
+
+### 会话导入、导出和用量
+
+用 `/import PATH` 导入 Pigo 或 Pi v3 JSONL，导入结果保存为新会话。路径含空格时可以用引号，例如 `/import "Pi 会话.jsonl"`。Pi 导入保留支持的上下文编辑、压缩边界和原文件中已记录的用量。此前通过旧版 Pigo 导入、缺少用量的会话，可以用原始 Pi JSONL 重新导入补齐。
+
+`/export` 默认在当前工作目录生成 `pigo-会话ID.html`。也可用 `/export 会话.html` 指定文件名，或用 `/export 会话.jsonl` 导出持久会话的完整记录。交互导出使用新文件。HTML 正文显示所选分支，JSONL 保留完整会话树。
+
+`/session` 和 HTML 页首都汇总会话各分支已记录的用量，包括模型回复、压缩、分支摘要，以及 Pi 导入的工具结果、缓存预热和扩展 `usage` 记录（如 `subagent`）。输入 token 包含缓存读写，读写数量另列。只有部分请求记录了费用时，估算金额标为 `partial`。
+
+在终端里也可以导入会话，或将已保存会话的 HTML 输出重定向到文件。
+
+```sh
+pigo session import "Pi 会话.jsonl"
+pigo session list
+pigo session export-html SESSION_ID > 会话.html
+```
 
 ### 权限档位
 

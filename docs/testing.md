@@ -34,6 +34,14 @@ go test ./internal/extensions
 
 SDK 回归检查默认与旧版兼容端点的请求字段、错误类别和凭据脱敏，也验证补充指令的送达、逐条及合并跟进、取消或失败后的队列清理。RPC 回归发送 100 个文本片段，检查超过最近事件窗口后仍可恢复分轮文本。会话索引回归覆盖改名、损坏重建和未提交尾记录。
 
+文件工具、终端布局和会话用量的离线回归可单独运行。
+
+```sh
+go test ./internal/tools -run 'Test(ReadProjectImagesWithResolvedNames|FileToolPathSpellings)$'
+go test ./internal/cli -run 'Test(PrimaryHistory|OrdinaryDraft|StreamingMarkdown|StreamFrame|RegularStreamFrame)'
+go test ./internal/session -run 'Test(PiImport|HTMLSessionUsage)'
+```
+
 提交检查和发布候选评测都会使用 Git 创建带中文路径和未提交改动的临时工作区，写入文件后终止进程，再恢复会话并检查改动是否重复。测试还覆盖撤销冲突、只读权限和本地诊断。也可以直接测试构建好的二进制。
 
 ```sh

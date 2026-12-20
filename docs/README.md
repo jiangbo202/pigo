@@ -4,6 +4,7 @@
 
 - [安装 Pigo](install.md) 从 GitHub Releases 下载安装包、校验文件，或使用 Go 安装。 [English](install.en.md)
 - [日常使用](usage.md) 查阅常用命令、会话操作和脚本调用。
+- [会话导入、导出和用量](usage.md#会话导入导出和用量) 导入 Pi 会话、导出 HTML 或 JSONL，查看 token 和费用。
 - [权限档位](usage.md#权限档位) 选择逐次审批、只读或 Linux 隔离模式。
 - [审查和撤销改动](usage.md#审查和撤销改动) 查看内置文件工具的修改记录与 diff，恢复选中的文件。
 - [本地诊断](usage.md#本地诊断) 检查模型、配置、会话目录和扩展，导出脱敏报告。

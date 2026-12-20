@@ -23,6 +23,8 @@
 
 读实现可以从 `Store.Import` 进入。它先校验和转换，再写入新的会话文件。导入包含分支、压缩边界和历史工具结果。无法解析的压缩保留边界会导致导入报错，历史工具调用只参与上下文重建。 [Pigo 导入](../../internal/session/import.go) · [Pi 会话投影](https://github.com/earendil-works/pi/blob/ee51e4a72498c335ec153b8215939543508697c9/packages/coding-agent/src/core/session-manager.ts) · [Pi 工具结果配对](https://github.com/earendil-works/pi/blob/ee51e4a72498c335ec153b8215939543508697c9/packages/ai/src/api/transform-messages.ts)
 
+导入时保存模型回复、压缩、分支摘要、工具结果和独立 `usage` 条目中的已记录用量及费用。Pi 的 `input` 只含未缓存的 token，转成 Pigo 记录时输入总量加入缓存读写，读写分项继续保留。独立用量条目参与 `/session` 和 HTML 的会话汇总，每条计入一次。 [用量汇总](../../internal/session/usage.go) · [会话导入、导出和用量](../usage.md#会话导入导出和用量)
+
 ## 源码和测试
 
 从 RPC 上下文编辑测试看一次修改如何进入下一次模型请求，再从 Pi 导入测试看分支、压缩边界及旧版工具图片如何恢复。 [RPC 测试](../../internal/cli/rpc_test.go) · [导入测试](../../internal/session/import_test.go)
