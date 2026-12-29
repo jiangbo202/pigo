@@ -2,11 +2,11 @@
 
 [简体中文](install.md) · [English README](README.en.md)
 
-Prebuilt binaries are available for macOS on Apple Silicon and Linux on x86-64 once a Release is published. You can also install from source with Go.
+Prebuilt binaries are available for macOS on Apple Silicon and Linux on x86-64. You can also install from source with Go.
 
 ## Download a prebuilt binary (no Go required)
 
-Open a published release and download the `.tar.gz` for your platform and the `SHA256SUMS` file from the same release's **Assets**. [GitHub Releases](https://github.com/jiangbo202/pigo/releases)
+Open a published release and download the `.tar.gz` for your platform and the `SHA256SUMS` file from the same release's **Assets**. [Download the latest stable release](https://github.com/jiangbo202/pigo/releases/latest)
 
 | Platform | Archive suffix |
 | --- | --- |

@@ -6,7 +6,7 @@
 
 ## 下载预编译包（无需 Go）
 
-从已发布版本的 **Assets** 下载对应平台的 `.tar.gz` 和同一版本的 `SHA256SUMS`。 [GitHub Releases](https://github.com/jiangbo202/pigo/releases)
+从已发布版本的 **Assets** 下载对应平台的 `.tar.gz` 和同一版本的 `SHA256SUMS`。 [下载最新正式版](https://github.com/jiangbo202/pigo/releases/latest)
 
 | 平台 | 压缩包后缀 |
 | --- | --- |
