@@ -62,7 +62,7 @@ type screen struct {
 	filePaths             []string
 	fileScan              *workspaceFileScan
 	fileDir               string
-	fileEntries           []string
+	filePreview           []string
 	pending               *messageQueue
 	followUps             []session.Draft
 
@@ -462,12 +462,23 @@ func (m *screen) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case workspaceFileResult:
-		if msg.scan == m.fileScan {
+		if msg.scan == nil || msg.scan != m.fileScan {
+			return m, nil
+		}
+		firstBatch := m.filePaths == nil
+		if firstBatch {
+			m.filePaths = []string{}
+		}
+		m.filePaths = append(m.filePaths, msg.paths...)
+		if msg.done {
+			msg.scan.cancel()
 			m.fileScan = nil
-			m.filePaths = msg.paths
-			if m.completion.file {
-				m.updateCompletion()
-			}
+		}
+		if m.completion.file && (firstBatch || len(msg.paths) != 0) {
+			m.updateCompletion()
+		}
+		if m.fileScan == msg.scan {
+			return m, msg.scan.next
 		}
 		return m, nil
 	case externalEditorResult:
@@ -1110,6 +1121,10 @@ func (m *screen) editorStatus(width int) string {
 	case len(m.completion.matches) > 0 && (m.cancel == nil || m.completion.file):
 		if m.completion.file && m.height > 2 {
 			status = m.style("↑/↓", m.theme.Prompt) + " select  " + m.style("Enter/Tab", m.theme.Prompt) + " open folder or insert file  " + m.style("Esc", m.theme.Prompt) + " close"
+			const scanning = " · scanning…"
+			if m.fileScan != nil && ansi.StringWidth(status)+ansi.StringWidth(scanning) <= width {
+				status += m.style(scanning, "gray")
+			}
 		} else if m.height <= 2 {
 			status = m.completion.matches[m.completion.selected].name + " · Tab complete"
 		} else {

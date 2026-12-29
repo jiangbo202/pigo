@@ -2,16 +2,12 @@ package cli
 
 import (
 	"cmp"
-	"context"
-	"os"
 	"path"
 	"regexp"
 	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
-
-	tea "github.com/charmbracelet/bubbletea"
 )
 
 var fileDraft = regexp.MustCompile(`(?:^|` + fileReferenceBoundary + `)(@(?:"(` + quotedPathChar + `*)|(` + unquotedPathChar + `*)))$`)
@@ -25,7 +21,8 @@ func (m *screen) updateFileCompletion() bool {
 	if !strings.Contains(value, "@") || strings.HasPrefix(strings.TrimSpace(value), "!") {
 		return false
 	}
-	line := strings.Split(value, "\n")[m.editor.Line()]
+	row := m.editor.Line()
+	line := strings.Split(value, "\n")[row]
 	position := m.editor.LineInfo()
 	runes := []rune(line)
 	column := min(len(runes), position.StartColumn+position.ColumnOffset)
@@ -49,28 +46,33 @@ func (m *screen) updateFileCompletion() bool {
 	if dir == "" {
 		dir = "."
 	}
-	if m.fileEntries == nil || m.fileDir != dir {
+	if m.fileDir != dir {
+		m.clearFileCompletion()
 		m.fileDir = dir
-		limit := maxWorkspacePaths
-		if dir == "." {
-			limit = 256
-		}
-		m.fileEntries = directoryEntries(m.run.workspace.CWD, dir, limit)
+		m.filePreview = directoryEntries(m.run.workspace.CWD, dir, workspaceFileBatch)
 	}
-	paths := m.fileEntries
-	if dir == "." && m.filePaths != nil {
+	paths := m.filePreview
+	if m.filePaths != nil {
 		paths = m.filePaths
 	}
 	prior := m.completion
-	m.completion = slashCompletion{file: true, start: match[2], end: end, matches: fileMatches(paths, query)}
-	if prior.file && prior.start == match[2] && prior.end == end && len(prior.matches) != 0 {
-		selected := prior.matches[prior.selected].description
+	m.completion = slashCompletion{file: true, row: row, start: match[2], end: end, query: query, matches: fileMatches(paths, query)}
+	if prior.file && prior.pinned && prior.row == row && prior.start == match[2] && prior.end == end && prior.query == query {
+		selected := prior.matches[prior.selected]
+		m.completion.pinned = true
 		for i, candidate := range m.completion.matches {
-			if candidate.description == selected {
+			if candidate.description == selected.description {
 				m.completion.selected = i
-				break
+				return true
 			}
 		}
+		// A later batch can push a manually selected match out of the top 20.
+		// Keep it available until the user moves the selection or edits the query.
+		if len(m.completion.matches) == fileMatchLimit {
+			m.completion.matches = m.completion.matches[:fileMatchLimit-1]
+		}
+		m.completion.selected = len(m.completion.matches)
+		m.completion.matches = append(m.completion.matches, selected)
 	}
 	return true
 }
@@ -83,87 +85,46 @@ func splitFileQuery(query string) (dir, term string) {
 	return "", query
 }
 
-type workspaceFileScan struct{ cancel context.CancelFunc }
-
-type workspaceFileResult struct {
-	scan  *workspaceFileScan
-	paths []string
-}
-
-func (m *screen) scanWorkspaceFiles() tea.Cmd {
-	if m.fileScan != nil || m.filePaths != nil || m.fileDir != "." {
-		return nil
-	}
-	ctx, cancel := context.WithCancel(m.ctx)
-	scan := &workspaceFileScan{cancel: cancel}
-	m.fileScan = scan
-	cwd := m.run.workspace.CWD
-	return func() tea.Msg {
-		defer cancel()
-		local := directoryEntries(cwd, ".", maxWorkspacePaths)
-		for _, name := range workspacePaths(ctx, cwd) {
-			if strings.Contains(strings.TrimSuffix(name, "/"), "/") {
-				local = append(local, name)
-			}
-		}
-		return workspaceFileResult{scan: scan, paths: local}
-	}
-}
-
 func (m *screen) clearFileCompletion() {
 	if m.fileScan != nil {
 		m.fileScan.cancel()
 		m.fileScan = nil
 	}
-	m.filePaths, m.fileEntries = nil, nil
+	m.fileDir = ""
+	m.filePaths, m.filePreview = nil, nil
 }
 
-func directoryEntries(cwd, dir string, limit int) []string {
-	paths := []string{}
-	root, err := os.OpenRoot(cwd)
-	if err != nil {
-		return paths
-	}
-	defer root.Close()
-	file, err := root.Open(dir)
-	if err != nil {
-		return paths
-	}
-	defer file.Close()
-	items, _ := file.ReadDir(limit)
-	for _, item := range items {
-		if skipWorkspaceEntry(item) {
-			continue
-		}
-		name := path.Join(dir, item.Name())
-		if item.IsDir() {
-			name += "/"
-		}
-		paths = append(paths, name)
-	}
-	return paths
-}
+const fileMatchLimit = 20
 
 func fileMatches(paths []string, query string) []slashCommand {
 	dir, term := splitFileQuery(query)
 	term = strings.ToLower(term)
+	queryRunes := []rune(term)
 
 	type match struct {
-		path  string
-		score int
-		depth int
+		path               string
+		tier, score, depth int
+		directory          bool
 	}
 	compare := func(a, b match) int {
+		if order := cmp.Compare(a.tier, b.tier); order != 0 {
+			return order
+		}
 		if order := cmp.Compare(a.score, b.score); order != 0 {
 			return order
 		}
 		if order := cmp.Compare(a.depth, b.depth); order != 0 {
 			return order
 		}
+		if a.directory != b.directory {
+			if a.directory {
+				return -1
+			}
+			return 1
+		}
 		return strings.Compare(a.path, b.path)
 	}
-	const limit = 20
-	matches := make([]match, 0, limit)
+	matches := make([]match, 0, fileMatchLimit)
 	for _, name := range paths {
 		relative, inDir := strings.CutPrefix(name, dir)
 		if !inDir || relative == "" {
@@ -176,28 +137,16 @@ func fileMatches(paths []string, query string) []slashCommand {
 		if depth != 0 && (term == "" || dir != "") {
 			continue
 		}
-		label := strings.ToLower(path.Base(relative))
-		score := 0
-		switch {
-		case strings.HasPrefix(label, term):
-		case strings.Contains(label, term):
-			score = 1
-		case strings.Contains(strings.ToLower(relative), term):
-			score = 2
-		default:
+		tier, score, ok := fileMatchScore(relative, term, queryRunes)
+		if !ok {
 			continue
 		}
-		if !strings.HasSuffix(name, "/") {
-			score = score*2 + 1
-		} else {
-			score *= 2
-		}
-		hit := match{path: name, score: score, depth: depth}
-		if len(matches) == limit && compare(hit, matches[limit-1]) >= 0 {
+		hit := match{path: name, tier: tier, score: score, depth: depth, directory: strings.HasSuffix(name, "/")}
+		if len(matches) == fileMatchLimit && compare(hit, matches[fileMatchLimit-1]) >= 0 {
 			continue
 		}
 		index, _ := slices.BinarySearchFunc(matches, hit, compare)
-		if len(matches) < limit {
+		if len(matches) < fileMatchLimit {
 			matches = append(matches, match{})
 		}
 		copy(matches[index+1:], matches[index:])
@@ -212,6 +161,31 @@ func fileMatches(paths []string, query string) []slashCommand {
 		result = append(result, slashCommand{name: label, description: hit.path})
 	}
 	return result
+}
+
+func fileMatchScore(relative, term string, query []rune) (tier, score int, ok bool) {
+	label := strings.ToLower(path.Base(relative))
+	switch {
+	case term == "", label == term:
+		return 0, 0, true
+	case strings.HasPrefix(label, term):
+		return 1, 0, true
+	}
+	if at := strings.Index(label, term); at >= 0 {
+		return 2, at, true
+	}
+	if score, ok := scoreModelTerm(query, []rune(label)); ok {
+		return 3, score, true
+	}
+	if !strings.Contains(relative, "/") {
+		return 0, 0, false
+	}
+	fullPath := strings.ToLower(relative)
+	if at := strings.Index(fullPath, term); at >= 0 {
+		return 4, at, true
+	}
+	score, ok = scoreModelTerm(query, []rune(fullPath))
+	return 5, score, ok
 }
 
 func (m *screen) applyFileCompletion(path string) {
@@ -246,5 +220,7 @@ func (m *screen) applyFileCompletion(path string) {
 	m.completion = slashCompletion{}
 	if directory {
 		m.updateCompletion()
+	} else {
+		m.clearFileCompletion()
 	}
 }

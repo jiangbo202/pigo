@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"net/url"
 	"os"
 	"os/exec"
@@ -286,47 +285,6 @@ func makeImage(name string, raw []byte) (model.Block, error) {
 		return model.Block{}, err
 	}
 	return model.Block{Attachment: name, Image: img}, nil
-}
-
-const maxWorkspacePaths = 25000
-
-func skipWorkspaceEntry(entry fs.DirEntry) bool {
-	return strings.ContainsAny(entry.Name(), "\r\n\t") ||
-		(entry.IsDir() && slices.Contains([]string{".git", ".pigo", "node_modules", ".venv"}, entry.Name())) ||
-		(!entry.IsDir() && !entry.Type().IsRegular())
-}
-
-func workspacePaths(ctx context.Context, cwd string) []string {
-	paths := []string{}
-	visited := 0
-	_ = filepath.WalkDir(cwd, func(path string, entry fs.DirEntry, err error) error {
-		if err != nil {
-			return nil
-		}
-		visited++
-		if visited > maxWorkspacePaths || ctx.Err() != nil {
-			return fs.SkipAll
-		}
-		if path == cwd {
-			return nil
-		}
-		if skipWorkspaceEntry(entry) {
-			if entry.IsDir() {
-				return fs.SkipDir
-			}
-			return nil
-		}
-		rel, err := filepath.Rel(cwd, path)
-		if err == nil && !strings.ContainsAny(rel, "\r\n\t") {
-			rel = filepath.ToSlash(rel)
-			if entry.IsDir() {
-				rel += "/"
-			}
-			paths = append(paths, rel)
-		}
-		return nil
-	})
-	return paths
 }
 
 var errNoClipboardImage = errors.New("no PNG image in the clipboard; attach a screenshot file with @path")

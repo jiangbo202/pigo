@@ -17,6 +17,9 @@ type slashCompletion struct {
 	matches    []slashCommand
 	selected   int
 	file       bool
+	pinned     bool
+	query      string
+	row        int
 	start, end int
 }
 
@@ -129,6 +132,7 @@ func (m *screen) completeSlashKey(msg tea.KeyMsg) bool {
 		}
 		count := len(completion.matches)
 		completion.selected = (completion.selected + delta + count) % count
+		completion.pinned = completion.file
 	case tea.KeyTab, tea.KeyEnter:
 		if msg.Alt {
 			return false

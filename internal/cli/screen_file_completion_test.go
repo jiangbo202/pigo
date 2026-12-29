@@ -44,9 +44,76 @@ func TestFileCompletionIgnoresCanceledScan(t *testing.T) {
 	if m.fileScan != current || len(m.completion.matches) != 0 {
 		t.Fatal("stale scan replaced the current search")
 	}
-	m.Update(workspaceFileResult{scan: current, paths: []string{"nested/new-current.txt"}})
+	m.Update(workspaceFileResult{scan: current, paths: []string{"nested/new-current.txt"}, done: true})
 	if len(m.completion.matches) != 1 || m.completion.matches[0].description != "nested/new-current.txt" {
 		t.Fatal("current scan did not update the file candidates")
+	}
+}
+
+func TestWorkspaceFileScanPublishesFuzzyMatchesBeforeCompletion(t *testing.T) {
+	cwd := t.TempDir()
+	for _, dir := range []string{"项目 资料", "node_modules"} {
+		if err := os.Mkdir(filepath.Join(cwd, dir), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range workspaceFileBatch * 3 {
+		name := fmt.Sprintf("项目 资料/说-%03d-明 文档.md", i)
+		if err := os.WriteFile(filepath.Join(cwd, name), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(cwd, "node_modules", "说明"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	m := newScreen(t.Context(), invocation{
+		App:       App{Env: func(string) string { return "1" }},
+		workspace: config.Workspace{CWD: cwd},
+	}, nil, resources.Theme{})
+	m.editor.SetValue("请看 @说明")
+	m.updateCompletion()
+	var early bool
+	for cmd := m.scanWorkspaceFiles(); cmd != nil; {
+		_, cmd = m.Update(cmd())
+		if m.fileScan != nil && len(m.completion.matches) > 0 {
+			early = true
+		}
+	}
+	if !early || len(m.filePaths) != 1+workspaceFileBatch*3 || len(m.completion.matches) != fileMatchLimit {
+		t.Fatalf("early results = %t, scanned %d paths, candidates = %+v", early, len(m.filePaths), m.completion.matches)
+	}
+	for _, match := range m.completion.matches {
+		if !strings.HasPrefix(match.description, "项目 资料/说-") {
+			t.Fatalf("unexpected fuzzy candidate: %+v", match)
+		}
+	}
+}
+
+func TestFileCompletionKeepsManualSelectionAcrossBatches(t *testing.T) {
+	m := newScreen(t.Context(), invocation{
+		App:       App{Env: func(string) string { return "1" }},
+		workspace: config.Workspace{CWD: t.TempDir()},
+	}, nil, resources.Theme{})
+	m.editor.SetValue("使用 @cfg")
+	m.updateCompletion()
+	m.scanWorkspaceFiles()
+	scan := m.fileScan
+	m.Update(workspaceFileResult{scan: scan, paths: []string{"src/config.go", "src/cache_fetch_graph.go"}})
+	if len(m.completion.matches) != 2 || m.completion.matches[0].description != "src/cache_fetch_graph.go" {
+		t.Fatalf("expected word boundaries to rank first: %+v", m.completion.matches)
+	}
+	m.completeSlashKey(tea.KeyMsg{Type: tea.KeyDown})
+	stronger := []string{"docs/cfg"}
+	for i := range fileMatchLimit {
+		stronger = append(stronger, fmt.Sprintf("docs/cfg-%d.md", i))
+	}
+	m.Update(workspaceFileResult{scan: scan, paths: stronger, done: true})
+	if m.completion.matches[0].description != "docs/cfg" || m.completion.matches[m.completion.selected].description != "src/config.go" {
+		t.Fatalf("updated candidates or pinned selection lost: %+v", m.completion)
+	}
+	m.completeSlashKey(tea.KeyMsg{Type: tea.KeyTab})
+	if m.editor.Value() != "使用 @src/config.go " || m.fileScan != nil || m.filePaths != nil {
+		t.Fatalf("incorrect completion or scan not cleared: %q", m.editor.Value())
 	}
 }
 
@@ -92,7 +159,9 @@ func TestScreenCompletesWorkspaceDirectoriesAndFiles(t *testing.T) {
 	if len(m.completion.matches) != 0 {
 		t.Fatal("cross-directory lookup should wait for the background scan")
 	}
-	m.Update(workspaceFileResult{scan: m.fileScan, paths: workspacePaths(t.Context(), cwd)})
+	for cmd := m.scanWorkspaceFiles(); cmd != nil; {
+		_, cmd = m.Update(cmd())
+	}
 	m.Update(tea.KeyMsg{Type: tea.KeyTab})
 	if got := m.editor.Value(); got != "看 @项目\\ 文件/说明.txt 保留这行\n下一行" {
 		t.Fatalf("completion changed text outside the reference: %q", got)
