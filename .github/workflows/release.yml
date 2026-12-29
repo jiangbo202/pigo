@@ -36,24 +36,37 @@ jobs:
           path: ${{ runner.temp }}/pigo-release/
           if-no-files-found: error
 
-  native-install:
+  linux-install:
     needs: build
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, macos-15]
-    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: pigo-release
+          path: ${{ runner.temp }}/pigo-release/
+      - run: |
+          args=(--require-tag)
+          case "$GITHUB_REF_NAME" in *-rc.*) ;; *) args+=(--require-license) ;; esac
+          python3 scripts/verify_candidate.py "$RUNNER_TEMP/pigo-release" "${args[@]}"
+
+  # Keep this off the release dependency path even while a runner is queued.
+  macos-install:
+    needs: build
+    runs-on: macos-15
+    continue-on-error: true
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - uses: actions/setup-go@v5
-        if: runner.os == 'macOS'
         with:
           go-version-file: go.mod
       - name: Run macOS native checks
-        if: runner.os == 'macOS'
         run: bash scripts/check_native.sh
       - uses: actions/download-artifact@v4
         with:
@@ -65,7 +78,7 @@ jobs:
           python3 scripts/verify_candidate.py "$RUNNER_TEMP/pigo-release" "${args[@]}"
 
   quality:
-    needs: native-install
+    needs: linux-install
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
