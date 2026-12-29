@@ -123,6 +123,9 @@ func chatGPTAccountLabel(account chatgpt.Account, active bool) string {
 }
 
 func (r invocation) chatGPTToken(ctx context.Context) (chatgpt.Tokens, error) {
+	if err := ctx.Err(); err != nil {
+		return chatgpt.Tokens{}, err
+	}
 	auth, err := config.LoadChatGPTAuth(r.agentDir)
 	if err != nil {
 		return chatgpt.Tokens{}, err
@@ -147,7 +150,10 @@ func (r invocation) chatGPTToken(ctx context.Context) (chatgpt.Tokens, error) {
 		if current.Access != "" && time.Until(current.Expires) > time.Minute {
 			return false, nil
 		}
-		refreshed, err := chatgpt.New().Refresh(ctx, current)
+		// The server can consume the old token before returning its replacement.
+		// Once started under the auth lock, let the request finish on the client's
+		// own timeout so we can save the replacement even if the caller cancels.
+		refreshed, err := chatgpt.New().Refresh(context.WithoutCancel(ctx), current)
 		if err != nil {
 			return false, fmt.Errorf("%w. To reconnect, %s", err, errChatGPTLogin)
 		}
@@ -159,6 +165,9 @@ func (r invocation) chatGPTToken(ctx context.Context) (chatgpt.Tokens, error) {
 		auth.Accounts[auth.Active] = current
 		return true, nil
 	})
+	if err == nil {
+		err = ctx.Err()
+	}
 	return tokens, err
 }
 
