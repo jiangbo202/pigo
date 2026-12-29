@@ -7,7 +7,34 @@ import (
 
 	"github.com/jiangbo202/pigo/internal/agent"
 	"github.com/jiangbo202/pigo/internal/model"
+	"github.com/jiangbo202/pigo/internal/session"
 )
+
+func TestTranscriptShowsCommittedCompactionInLiveAndRestoredHistory(t *testing.T) {
+	var output bytes.Buffer
+	view := transcript{out: &output}
+	send := func(event agent.Event) {
+		t.Helper()
+		if err := view.event(event, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, reason := range []string{"manual", "threshold", "overflow"} {
+		for _, status := range []agent.RunStatus{agent.Canceled, agent.Failed, agent.Succeeded} {
+			output.Reset()
+			send(agent.Event{Type: agent.CompactionStarted, Compaction: &agent.CompactionInfo{Reason: reason}})
+			send(agent.Event{Type: agent.CompactionFinished, Status: status, Compaction: &agent.CompactionInfo{Reason: reason}})
+			if got := strings.Contains(output.String(), compactedNotice); got != (status == agent.Succeeded) {
+				t.Fatalf("%s compaction with status %s: %q", reason, status, &output)
+			}
+		}
+	}
+	output.Reset()
+	view.savedRecord(session.Record{Kind: session.Summary, Compaction: &session.Compaction{Text: "model context summary"}})
+	if got := output.String(); got != compactedNotice+"\n" {
+		t.Fatalf("restored compaction notice: %q", got)
+	}
+}
 
 func TestTranscriptShowsReviewOnceAndOutputOnFailure(t *testing.T) {
 	var output bytes.Buffer

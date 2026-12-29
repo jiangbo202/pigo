@@ -170,6 +170,11 @@ func (v *transcript) event(e agent.Event, secrets []string) error {
 		v.endText()
 		v.tool(e.Outcome, secrets)
 		v.toolImages(e.Outcome)
+	case agent.CompactionFinished:
+		if e.Status == agent.Succeeded {
+			v.endText()
+			v.compactionNotice()
+		}
 	case agent.RunFinished:
 		v.endText()
 		fmt.Fprintln(v.out)
@@ -260,8 +265,16 @@ func shellPanel(status model.ToolStatus) transcriptPanel {
 	return commandErrorPanel
 }
 
+const compactedNotice = "Context compacted · The model uses a summary of earlier messages. Original messages remain in history."
+
+func (v *transcript) compactionNotice() {
+	fmt.Fprintln(v.out, v.style(compactedNotice, v.theme.Status))
+}
+
 func (v *transcript) savedRecord(record session.Record) {
 	switch record.Kind {
+	case session.Summary:
+		v.compactionNotice()
 	case session.ExtensionMessage:
 		for _, block := range record.Message.Blocks {
 			fmt.Fprintln(v.out, terminalText(block.Value))

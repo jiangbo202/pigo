@@ -647,6 +647,10 @@ func (r *invocation) executePromptInput(ctx context.Context, active **session.Jo
 			return r.view.event(event, secrets)
 		}
 		switch event.Type {
+		case agent.CompactionFinished:
+			if r.mode == "interactive" && event.Status == agent.Succeeded {
+				fmt.Fprintln(a.Diagnostics, compactedNotice)
+			}
 		case agent.TurnStarted:
 			if stream {
 				return endLine()
