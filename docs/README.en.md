@@ -22,6 +22,15 @@ If you have Go, you can also use `go install`. [Install with Go or build from so
 
 Pigo also provides `--permissions read-only` for local inspection and `--permissions isolated` for shell execution on Linux with Bubblewrap. Omit the profile to use your existing settings and CLI defaults. [Permission profiles (Chinese)](usage.md#权限档位)
 
+## Working in the terminal
+
+- **Find a file.** Type `@cfg` to find `config.go`. Pigo shows matches from the current directory first, then adds results from subdirectories in batches. Select an entry with ↑ or ↓ and press Enter or Tab to open a directory or insert a file. Your selection stays in place as results arrive.
+- **Queue a message.** During a run, press Enter to add instructions or Alt+Enter to queue a follow-up. Messages with file references or images queue automatically. Pigo reads referenced files when it sends the message, including changes you saved while it was queued.
+- **See where context changed.** After `/compact` or automatic compaction succeeds, a `Context compacted` marker shows where the model began using a summary of earlier messages. You can still read the originals and see the marker when you resume.
+- **Recover after a disconnect.** If the terminal disconnects, Pigo cancels the task, stops the active Bash process group, and records the interruption. Start Pigo in the same project directory and use `/resume` to continue a saved session.
+
+If you cancel an operation during a ChatGPT token refresh, Pigo waits for the refresh request to finish and saves any replacement credentials before returning. [Terminal guide (Chinese)](usage.md#在终端里工作) · [Recent changes (Chinese)](CHANGELOG.md#未发布)
+
 ## Extensions
 
 Like Pi, Pigo distinguishes **packages** from **extensions**.

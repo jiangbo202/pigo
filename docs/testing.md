@@ -48,6 +48,13 @@ go test ./internal/session -run 'Test(PiImport|HTMLSessionUsage)'
 python3 scripts/verify_reliability.py ./pigo
 ```
 
+ChatGPT 凭据回归使用本机模拟服务，在轮换令牌后取消目录刷新，检查新凭据能否被下一次请求使用。macOS 伪终端验收在全屏和普通模式下关闭终端，检查 Bash 及其子进程退出、会话保存与恢复。
+
+```sh
+go test ./internal/cli -run '^TestChatGPTRefreshPersistsRotatedTokenAfterCatalogCancellation$'
+python3 scripts/verify_terminal_disconnect.py ./pigo
+```
+
 在启用了 Bubblewrap 用户命名空间的 Linux 上，可另行检查工作目录的写入、工作目录外的访问和网络命名空间。
 
 ```sh
