@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -349,6 +350,7 @@ type invocation struct {
 	pending           *messageQueue
 	extensionInbox    *extensionInbox
 	reviewContext     context.Context
+	reviewWorkers     *sync.WaitGroup
 	contextModel      string
 	contextOverhead   int
 	chatGPTAccountID  string

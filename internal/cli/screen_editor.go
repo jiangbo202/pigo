@@ -25,8 +25,16 @@ type editorProcess struct {
 	before func(io.Writer)
 }
 
-func (p editorProcess) SetStdin(r io.Reader)  { p.Stdin = r }
-func (p editorProcess) SetStdout(w io.Writer) { p.Stdout = w }
+func (p editorProcess) SetStdin(r io.Reader) {
+	if p.Stdin == nil {
+		p.Stdin = r
+	}
+}
+func (p editorProcess) SetStdout(w io.Writer) {
+	if p.Stdout == nil {
+		p.Stdout = w
+	}
+}
 func (p editorProcess) SetStderr(w io.Writer) { p.Stderr = w }
 
 func (p editorProcess) Run() error {
@@ -93,8 +101,11 @@ func (m *screen) externalEditor() tea.Cmd {
 	}
 	// The editor command comes from the user's process environment. Pass the
 	// draft path as a positional argument so spaces and Unicode remain intact.
-	cmd := exec.Command("sh", "-c", "exec "+command+" \"$1\"", "pigo-editor", path)
+	cmd := exec.CommandContext(m.ctx, "sh", "-c", "exec "+command+" \"$1\"", "pigo-editor", path)
 	cmd.Dir = m.run.workspace.CWD
+	// Give the editor the original terminal files. The TUI's stream wrappers
+	// would make os/exec connect it through pipes.
+	cmd.Stdin, cmd.Stdout = m.run.Input, m.run.Output
 	finish := func(exit error) tea.Msg {
 		defer os.RemoveAll(dir)
 		if exit != nil {

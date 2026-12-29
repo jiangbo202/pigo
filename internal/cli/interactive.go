@@ -39,9 +39,12 @@ type task func(context.Context, approval)
 
 func (r *invocation) interact(ctx context.Context, active *session.Journal) int {
 	reviewCtx, stopReview := context.WithCancel(ctx)
-	defer stopReview()
+	var reviews sync.WaitGroup
 	r.reviewContext = reviewCtx
+	r.reviewWorkers = &reviews
 	defer func() {
+		stopReview()
+		reviews.Wait()
 		if active != nil {
 			active.Close()
 		}

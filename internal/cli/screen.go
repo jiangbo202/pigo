@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -128,15 +129,16 @@ type screenResult struct {
 }
 
 func (r *invocation) interactScreen(parent context.Context, journal **session.Journal, theme resources.Theme) int {
-	ctx, stop := context.WithCancel(parent)
+	ctx, stop := context.WithCancelCause(parent)
 	m := newScreen(ctx, *r, *journal, theme)
-	options := []tea.ProgramOption{tea.WithContext(ctx), tea.WithInput(r.Input), tea.WithOutput(r.Output), tea.WithoutSignalHandler(), tea.WithFilter(keyboardFilter)}
+	input := terminalStream{File: r.Input.(*os.File), stop: stop}
+	output := terminalStream{File: r.Output.(*os.File), stop: stop}
+	options := []tea.ProgramOption{tea.WithContext(ctx), tea.WithInput(input), tea.WithOutput(output), tea.WithoutSignalHandler(), tea.WithFilter(keyboardFilter)}
 	if r.settings.TUIMode != "regular" {
 		options = append(options, tea.WithAltScreen(), tea.WithMouseCellMotion())
 	}
 	_, err := tea.NewProgram(m, options...).Run()
-	fmt.Fprint(r.Output, "\x1b[>4;0m")
-	stop()
+	stop(nil)
 	if m.imagePreviewDir != "" {
 		defer os.RemoveAll(m.imagePreviewDir)
 	}
@@ -145,6 +147,10 @@ func (r *invocation) interactScreen(parent context.Context, journal **session.Jo
 	} else {
 		*journal = m.active
 	}
+	if errors.Is(context.Cause(ctx), errTerminalDisconnected) || terminalIOError(err) {
+		return exitCanceled
+	}
+	fmt.Fprint(r.Output, "\x1b[>4;0m")
 	// Bubble Tea has restored the primary screen before Run returns.
 	imageMode := terminalHistoryPreviewMode(r.Env)
 	if m.primaryHistory != "" {

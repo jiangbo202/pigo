@@ -30,7 +30,13 @@ func (r invocation) scheduleReview(reviewers []extensions.Extension, journal *se
 		return
 	}
 	work := extensions.ReviewSession{Workspace: journal.Header.Workspace, SessionID: journal.Header.ID, Turns: turns}
+	if r.reviewWorkers != nil {
+		r.reviewWorkers.Add(1)
+	}
 	go func() {
+		if r.reviewWorkers != nil {
+			defer r.reviewWorkers.Done()
+		}
 		defer func() { <-reviewSlot }()
 		ctx, cancel := context.WithTimeout(r.reviewContext, 30*time.Second)
 		defer cancel()
