@@ -57,6 +57,9 @@ func (r resourceFlags) actions() int {
 }
 
 func (r *invocation) discoverResources() error {
+	if r.modelProfile != "" {
+		return nil
+	}
 	var projects []string
 	trusted, err := r.workspace.Trusted(r.agentDir)
 	if err != nil {

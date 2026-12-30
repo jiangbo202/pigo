@@ -346,6 +346,7 @@ func (m *screen) preferenceKey(msg tea.KeyMsg) tea.Cmd {
 					r.fail(exitRun, err)
 					return
 				}
+				r.childModels.revoke(p.provider)
 				if command := strings.TrimSpace(key); config.IsCredentialCommand(command) {
 					r.credentialCommands.reset(command)
 					fmt.Fprintln(r.Diagnostics, "API key command saved for", p.provider)

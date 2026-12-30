@@ -126,7 +126,7 @@ func (r invocation) chatGPTToken(ctx context.Context) (chatgpt.Tokens, error) {
 	if err := ctx.Err(); err != nil {
 		return chatgpt.Tokens{}, err
 	}
-	auth, err := config.LoadChatGPTAuth(r.agentDir)
+	auth, err := config.LoadChatGPTAuth(r.modelDir())
 	if err != nil {
 		return chatgpt.Tokens{}, err
 	}
@@ -138,7 +138,7 @@ func (r invocation) chatGPTToken(ctx context.Context) (chatgpt.Tokens, error) {
 		return account.Tokens, nil
 	}
 	var tokens chatgpt.Tokens
-	err = config.UpdateChatGPTAuth(r.agentDir, func(auth *config.ChatGPTAuth) (bool, error) {
+	err = config.UpdateChatGPTAuth(r.modelDir(), func(auth *config.ChatGPTAuth) (bool, error) {
 		if err := ctx.Err(); err != nil {
 			return false, err
 		}

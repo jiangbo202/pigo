@@ -27,6 +27,7 @@ const maxFrame = 2 << 20
 var ErrBashApproval = errors.New("invalid Bash approval extension")
 
 type Manifest struct {
+	ChildModels          bool                  `json:"childModels,omitempty"`
 	ID                   string                `json:"id"`
 	Version              string                `json:"version"`
 	ProtocolMin          int                   `json:"protocolMin"`
@@ -45,14 +46,19 @@ type Manifest struct {
 // HostContext identifies the dispatching session. It does not contain credentials
 // or the conversation. Extensions must opt in via their manifest.
 type HostContext struct {
-	Workspace    string   `json:"workspace"`
-	Model        string   `json:"model"`
-	SessionID    string   `json:"session_id"`
-	StatusPath   string   `json:"status_path,omitempty"`
-	TaskPath     string   `json:"task_path,omitempty"`
-	ReviewPath   string   `json:"review_path,omitempty"`
-	Capabilities []string `json:"capabilities,omitempty"`
-	AgentDir     string   `json:"-"`
+	OpenChildModel func() string `json:"-"`
+	ModelSocket    string        `json:"model_socket,omitempty"`
+	Workspace      string        `json:"workspace"`
+	Model          string        `json:"model"`
+	SessionID      string        `json:"session_id"`
+	StatusPath     string        `json:"status_path,omitempty"`
+	TaskPath       string        `json:"task_path,omitempty"`
+	ReviewPath     string        `json:"review_path,omitempty"`
+	Capabilities   []string      `json:"capabilities,omitempty"`
+	AgentDir       string        `json:"-"`
+	Pigo           string        `json:"pigo,omitempty"`
+	Thinking       string        `json:"thinking,omitempty"`
+	Fast           bool          `json:"fast,omitempty"`
 }
 
 type hostContextKey struct{}
@@ -95,7 +101,7 @@ func Load(item resources.Item) (Extension, error) {
 	if m.ProtocolMin > Version || m.ProtocolMax < Version || m.ProtocolMin < 1 {
 		return Extension{}, errors.New("extension host protocol version is incompatible")
 	}
-	if (m.TaskInspector || m.TaskMessages) && (!m.HostContext || m.BashApprovalPatterns != nil) {
+	if (m.TaskInspector || m.TaskMessages || m.ChildModels) && (!m.HostContext || m.BashApprovalPatterns != nil) {
 		return Extension{}, errors.New("session tasks require an executable extension with host context")
 	}
 	if (m.ProjectContext || m.SessionReview) && (!m.HostContext || m.BashApprovalPatterns != nil) {
@@ -247,7 +253,7 @@ type process struct {
 }
 
 func (e Extension) start(ctx context.Context) (*process, error) {
-	if e.Item.AutoStart && (e.ProjectContext || e.SessionReview) {
+	if e.Item.AutoStart && (e.ProjectContext || e.SessionReview || e.ChildModels) {
 		if err := e.Item.VerifyActivation(); err != nil {
 			return nil, err
 		}
@@ -429,7 +435,16 @@ func (e Extension) call(ctx context.Context, name string, args json.RawMessage) 
 	if e.HostContext {
 		if host, ok := ctx.Value(hostContextKey{}).(HostContext); ok {
 			host.Capabilities = []string{"tool_progress", "child_session_rpc"}
+			if !e.Item.AutoStart || !strings.HasPrefix(e.Item.Origin, "package ") || !e.ChildModels {
+				host.Pigo, host.Thinking, host.Fast = "", "", false
+			}
 			if e.Item.AutoStart {
+				if host.Pigo != "" && host.AgentDir != "" {
+					host.Capabilities = append(host.Capabilities, "child_model_profile")
+					if host.OpenChildModel != nil {
+						host.ModelSocket = host.OpenChildModel()
+					}
+				}
 				host.StatusPath = StatusPath(host.AgentDir, e.ID, host.SessionID)
 				host.TaskPath = TaskPath(host.AgentDir, e.ID, host.SessionID)
 				if e.SessionReview {

@@ -29,7 +29,7 @@ func (r invocation) catalogTargets() []catalogTarget {
 	if r.Models == nil {
 		return nil
 	}
-	keys, err := config.LoadCredentials(r.agentDir)
+	keys, err := config.LoadCredentials(r.modelDir())
 	if err != nil {
 		return nil
 	}
@@ -72,7 +72,7 @@ func (r invocation) catalogTargets() []catalogTarget {
 }
 
 func (r *invocation) applyDiscoveredModels() {
-	cache, err := config.LoadModelCache(r.agentDir)
+	cache, err := config.LoadModelCache(r.modelDir())
 	if err != nil || len(cache) == 0 {
 		return
 	}
@@ -110,7 +110,7 @@ type catalogRefresh struct {
 
 func (r invocation) planCatalogRefresh(provider string, force bool) catalogRefresh {
 	var plan catalogRefresh
-	cache, _ := config.LoadModelCache(r.agentDir)
+	cache, _ := config.LoadModelCache(r.modelDir())
 	for _, target := range r.catalogTargets() {
 		record := cache[target.provider]
 		ttl := catalogTTL
@@ -123,7 +123,7 @@ func (r invocation) planCatalogRefresh(provider string, force bool) catalogRefre
 		}
 	}
 	if provider == "" || provider == chatgpt.Provider {
-		auth, _ := config.LoadChatGPTAuth(r.agentDir)
+		auth, _ := config.LoadChatGPTAuth(r.modelDir())
 		account := auth.Accounts[auth.Active]
 		plan.chatGPT = account.Refresh != "" && account.ClientID == r.chatGPTAccountID &&
 			(force || time.Since(account.ModelsUpdated) >= catalogTTL)

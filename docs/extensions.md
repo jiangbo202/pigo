@@ -11,7 +11,7 @@
 | [Web Access](https://github.com/jiangbo202/pigo-extensions/tree/main/web-access) | 搜索公开网页 | `pigo package install github:jiangbo202/pigo-extensions/web-access@1.0.1` |
 | [Project Checks](https://github.com/jiangbo202/pigo-extensions/tree/main/project-checks) | 查找项目检查命令、复现失败并整理报告 | `pigo package install github:jiangbo202/pigo-extensions/project-checks@1.0.1` |
 | [MCP Adapter](https://github.com/jiangbo202/pigo-extensions/tree/main/mcp-adapter) | 连接已授权的 MCP 工具 | `pigo package install github:jiangbo202/pigo-extensions/mcp-adapter@1.0.0` |
-| [Subagents](https://github.com/jiangbo202/pigo-extensions/tree/main/subagents) | 委派只读任务和后台工作流 | `pigo package install github:jiangbo202/pigo-extensions/subagents@1.0.0` |
+| [Subagents](https://github.com/jiangbo202/pigo-extensions/tree/main/subagents) | 委派只读任务和后台工作流 | `pigo package install github:jiangbo202/pigo-extensions/subagents@1.1.0` |
 | [Pigo Memory](https://github.com/jiangbo202/pigo-extensions/tree/main/pigo-memory) | 管理项目笔记和会话复盘 | `pigo package install github:jiangbo202/pigo-extensions/pigo-memory@1.0.0` |
 | [Pigo Compose](https://github.com/jiangbo202/pigo-extensions/tree/main/pigo-compose) | 检查 Compose 服务、日志和联通性 | `pigo package install github:jiangbo202/pigo-extensions/pigo-compose@0.2.0` |
 | [Pigo Kube](https://github.com/jiangbo202/pigo-extensions/tree/main/pigo-kube) | 排查 Kubernetes 发版和 Flux 同步 | `pigo package install github:jiangbo202/pigo-extensions/pigo-kube@1.1.0` |
@@ -36,7 +36,13 @@ Web Access 的发行包自带预编译的 Go 搜索程序，无需安装 Python 
 
 ### Subagents 可选扩展
 
-Pigo 的对话、内置工具、会话恢复和其他扩展可以独立使用。需要只读子代理、并行或后台工作流时，在用户范围安装 `subagents`，为子代理准备独立的模型配置。后台工作流还需要运行扩展自带的 worker。安装和配置步骤见扩展仓库。 [Subagents 安装与验证](https://github.com/jiangbo202/pigo-extensions/tree/main/subagents)
+Pigo 的对话、内置工具、会话恢复和其他扩展可以独立使用。需要只读子代理、并行或后台工作流时，在用户范围安装 `subagents`。旧版 Subagents 1.0.0 需要独立模型配置。后台工作流还需要运行扩展自带的 worker。安装和配置步骤见扩展仓库。 [Subagents 安装与验证](https://github.com/jiangbo202/pigo-extensions/tree/main/subagents)
+
+Pigo v0.1.10 或更新版本搭配 Subagents 1.1.0 时，默认沿用当前模型、推理档位、快速模式和登录，无需再次登录。子进程在临时目录中只读运行，使用独立会话，不加载主会话的指令、扩展或工具授权。可以用 `model` 或角色配置指定其他模型。
+
+已有 `~/.pigo/agent/subagents.json` 指定了 `agentDir` 时，默认继续使用独立登录。要复用主登录，保留该目录并添加 `"inheritModel": true`，确保 `pigo` 指向新版程序。要单独登录，使用独立的 `agentDir` 并设置 `"inheritModel": false`。配置文件权限应为 `600`。
+
+保存的 API Key 和 ChatGPT 登录使用主配置的凭据文件。仅通过环境变量或密码管理器命令获得的密钥由主进程用于当前模型，相关后台任务完成前请保持主进程运行。
 
 在支持任务接口的 Pigo 中，输入 `/extension-tasks` 可查看当前会话的扩展任务，按 Enter 查看任务详情。后台完成消息默认在当前工具批次结束后进入同一次运行的下一轮模型请求，或在空闲时启动跟进。可在 `subagents.json` 中用 `completionDelivery` 改为等待当前运行结束、只追加消息或只显示任务状态。 [交互用法](usage.md#可选的后台扩展任务) · [宿主协议](extensions/protocol-v1.md#完成消息)
 

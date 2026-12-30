@@ -34,7 +34,7 @@ func (r *invocation) loadCatalog() error {
 	if err := r.loadAvailableCatalog(); err != nil {
 		return err
 	}
-	overrides, err := config.LoadModelOverrides(r.agentDir)
+	overrides, err := config.LoadModelOverrides(r.modelDir())
 	if err != nil {
 		return err
 	}
@@ -66,7 +66,7 @@ func (r *invocation) loadAvailableCatalog() error {
 		return err
 	}
 	r.applyDiscoveredModels()
-	auth, err := config.LoadChatGPTAuth(r.agentDir)
+	auth, err := config.LoadChatGPTAuth(r.modelDir())
 	if err != nil {
 		return err
 	}
@@ -74,7 +74,7 @@ func (r *invocation) loadAvailableCatalog() error {
 }
 
 func (r *invocation) loadProviderCatalog() error {
-	specs, warnings, err := config.LoadCatalog(r.agentDir)
+	specs, warnings, err := config.LoadCatalog(r.modelDir())
 	r.notices(warnings)
 	if err != nil || len(specs) == 0 {
 		return err
@@ -132,7 +132,7 @@ func (r invocation) configuredModel() (name, source string) {
 	if source != "" || r.Models == nil {
 		return name, source
 	}
-	keys, err := config.LoadCredentials(r.agentDir)
+	keys, err := config.LoadCredentials(r.modelDir())
 	if err != nil {
 		return name, source
 	}
@@ -179,7 +179,7 @@ func (r invocation) configuredModel() (name, source string) {
 // Configuration discovery checks credential presence without resolving commands
 // or making provider requests just to populate a picker.
 func (r invocation) availableModelNames() ([]string, error) {
-	keys, err := config.LoadCredentials(r.agentDir)
+	keys, err := config.LoadCredentials(r.modelDir())
 	if err != nil {
 		return nil, err
 	}
@@ -243,13 +243,13 @@ func (r invocation) createSession() (*session.Journal, error) {
 }
 
 func (r invocation) secrets(key, variable string) []string {
-	credentials, _ := config.LoadCredentials(r.agentDir)
+	credentials, _ := config.LoadCredentials(r.modelDir())
 	return r.runSecrets(key, variable, credentials)
 }
 
 func (r invocation) runSecrets(key, variable string, credentials map[string]string) []string {
 	values := append([]string{key}, r.credentialCommands.values()...)
-	if auth, err := config.LoadChatGPTAuth(r.agentDir); err == nil {
+	if auth, err := config.LoadChatGPTAuth(r.modelDir()); err == nil {
 		for _, account := range auth.Accounts {
 			values = append(values, account.Access, account.Refresh, account.ID)
 		}

@@ -16,6 +16,8 @@ import (
 
 func (a App) Run(ctx context.Context, args []string) int {
 	a.credentialCommands = &credentialCommands{}
+	a.childModels = &childModels{}
+	defer a.childModels.close()
 	if a.Env == nil {
 		a.Env = func(string) string { return "" }
 	}

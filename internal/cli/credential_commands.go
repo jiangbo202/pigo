@@ -31,7 +31,7 @@ type credentialCommands struct {
 }
 
 func (r invocation) modelCredentials(ctx context.Context, modelName string, selection model.Selection) (string, []string, *RunError) {
-	credentials, err := config.LoadCredentials(r.agentDir)
+	credentials, err := config.LoadCredentials(r.modelDir())
 	if err != nil {
 		return "", nil, newRunError(exitUsage, err)
 	}
@@ -66,6 +66,9 @@ func (r invocation) modelCredentials(ctx context.Context, modelName string, sele
 
 func (r invocation) resolveAPIKey(ctx context.Context, stored, variable string) (string, error) {
 	if config.IsCredentialCommand(stored) {
+		if r.modelProfile != "" {
+			return "", errors.New("a password-manager command requires the active parent model")
+		}
 		key, err := r.credentialCommands.resolve(ctx, stored)
 		if !errors.Is(err, errCredentialCommand) {
 			return key, err

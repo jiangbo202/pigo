@@ -191,5 +191,6 @@ func (r invocation) logout(provider string) {
 		r.fail(exitRun, err)
 		return
 	}
+	r.childModels.revoke(provider)
 	fmt.Fprintln(r.Diagnostics, "Saved credential removed for", provider)
 }

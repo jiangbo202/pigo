@@ -56,6 +56,7 @@ type App struct {
 	HostTools          []tools.ExtensionTool
 	HostCommands       map[string]func(context.Context, string) (string, error)
 	credentialCommands *credentialCommands
+	childModels        *childModels
 	packageTransport   http.RoundTripper
 }
 
@@ -75,6 +76,7 @@ func (a App) bindCommand(flags *pflag.FlagSet, agentDir, sessionDir *string, pac
 	allowWrite := flags.Bool("allow-write", false, "allow targeted edits and new files")
 	allowOverwrite := flags.Bool("allow-overwrite", false, "allow replacing entire files with --allow-write")
 	allowBash := flags.Bool("allow-bash", true, "allow model-requested Bash commands without routine confirmation")
+	modelProfile := flags.String("model-profile", "", "use a separate model catalog and login store for a read-only child")
 	readOnly := flags.Bool("read-only", false, "restrict model tools to read permissions")
 	permissionProfile := flags.String("permissions", "", "permission profile: review, read-only, or isolated")
 	var sf sessionFlags
@@ -103,6 +105,13 @@ func (a App) bindCommand(flags *pflag.FlagSet, agentDir, sessionDir *string, pac
 			return a.fail(exitUsage, errors.New("choose one catalog or settings action"))
 		}
 		catalogAction := *listModels || *showConfig || rf.actions() != 0
+		if explicit["model-profile"] {
+			if !filepath.IsAbs(*modelProfile) || !*readOnly || *agentDir == "" ||
+				(*mode != "rpc" && *mode != "print") || catalogAction || sf.admin() != 0 || rf.skill != "" || rf.template != "" ||
+				*allowWrite || *allowOverwrite || (explicit["allow-bash"] && *allowBash) || len(rf.extensions) > 0 || *permissionProfile != "" {
+				return a.fail(exitUsage, errors.New("--model-profile requires an absolute path, a separate --agent-dir and a read-only print or RPC child"))
+			}
+		}
 		if rf.actions() > 1 || (rf.actions() != 0 && (*listModels || *showConfig)) {
 			return a.fail(exitUsage, errors.New("choose one resource action"))
 		}
@@ -162,6 +171,14 @@ func (a App) bindCommand(flags *pflag.FlagSet, agentDir, sessionDir *string, pac
 			return exitOK
 		}
 		r := invocation{App: a, workspace: workspace, agentDir: agentDir, store: store, sf: sf, rf: rf, mode: *mode, report: report, readOnly: *readOnly}
+		if *modelProfile != "" {
+			profile, err := filepath.EvalSymlinks(*modelProfile)
+			info, statErr := os.Stat(profile)
+			if err != nil || statErr != nil || !info.IsDir() || insideWorkspace(filepath.Join(profile, "sessions"), resolvedChildPath(store.Dir)) || insideWorkspace(workspace.CWD, profile) || insideWorkspace(profile, resolvedChildPath(agentDir)) || insideWorkspace(resolvedChildPath(agentDir), profile) {
+				return a.fail(exitUsage, errors.New("model profile must exist outside the child workspace and child profile"))
+			}
+			r.modelProfile = profile
+		}
 		r.permissionProfile = *permissionProfile
 		switch r.permissionProfile {
 		case "", "review":
@@ -224,6 +241,9 @@ func (a App) bindCommand(flags *pflag.FlagSet, agentDir, sessionDir *string, pac
 		if err != nil {
 			return a.fail(exitUsage, err)
 		}
+		if r.modelProfile != "" {
+			r.settings.Write, r.settings.Overwrite, r.settings.Bash = false, false, false
+		}
 		if r.permissionProfile != "" {
 			r.settings.Write, r.settings.Overwrite, r.settings.Bash = false, false, r.isolation != nil
 			for _, key := range []string{"permissions.write", "permissions.overwrite", "permissions.bash"} {
@@ -279,6 +299,23 @@ func (a App) bindCommand(flags *pflag.FlagSet, agentDir, sessionDir *string, pac
 		if err := r.loadCatalog(); err != nil {
 			return a.fail(exitUsage, err)
 		}
+		if r.modelProfile != "" {
+			if socket := r.Env("PIGO_CHILD_MODEL_SOCKET"); socket != "" {
+				client := childClient(socket)
+				var metadata model.Metadata
+				if err := client.exchange(ctx, nil, &metadata); err != nil {
+					return a.fail(exitRun, err)
+				}
+				provider, id, ok := strings.Cut(r.modelOverride, "/")
+				if !ok || id != metadata.ID {
+					return a.fail(exitUsage, errors.New("parent model mismatch"))
+				}
+				r.Models, err = model.NewRegistry(model.Provider{ID: provider, Protocol: "parent", NoAuth: true, Client: client, Models: []model.Metadata{metadata}})
+				if err != nil {
+					return a.fail(exitRun, err)
+				}
+			}
+		}
 		if *listModels {
 			if err := r.printCatalog(); err != nil {
 				return a.fail(exitRun, err)
@@ -330,6 +367,7 @@ type invocation struct {
 	App
 	workspace         config.Workspace
 	agentDir          string
+	modelProfile      string
 	store             session.Store
 	sf                sessionFlags
 	mode              string
@@ -357,8 +395,29 @@ type invocation struct {
 	catalogBase       *model.Registry
 }
 
+// Only model discovery and authentication may use the parent's profile.
+// Instructions, trust, sessions and tools always use the child scope.
+func (r invocation) modelDir() string {
+	if r.modelProfile != "" {
+		return r.modelProfile
+	}
+	return r.agentDir
+}
+
 func (r invocation) localToolsOnly() bool {
-	return r.permissionProfile == "read-only" || r.isolation != nil
+	return r.modelProfile != "" || r.permissionProfile == "read-only" || r.isolation != nil
+}
+
+// Resolve existing ancestors even when a child session directory is new.
+func resolvedChildPath(path string) string {
+	path = filepath.Clean(path)
+	if physical, err := filepath.EvalSymlinks(path); err == nil {
+		return physical
+	}
+	if parent := filepath.Dir(path); parent != path {
+		return filepath.Join(resolvedChildPath(parent), filepath.Base(path))
+	}
+	return path
 }
 
 func insideWorkspace(workspace, path string) bool {
@@ -739,7 +798,12 @@ func (r *invocation) executePromptInput(ctx context.Context, active **session.Jo
 		runner.PollExtensionInputs = r.extensionInbox.take
 		runner.PendingExtensionInputs = r.extensionInbox.pending
 	}
-	ctx = extensions.WithHostContext(ctx, extensions.HostContext{Workspace: cwd, Model: modelName, SessionID: journal.Header.ID, AgentDir: r.agentDir})
+	host := extensions.HostContext{Workspace: cwd, Model: modelName, Thinking: string(thinking), Fast: fast, SessionID: journal.Header.ID, AgentDir: r.agentDir}
+	if r.childModels != nil && !r.localToolsOnly() {
+		host.Pigo, _ = os.Executable()
+		host.OpenChildModel = func() string { return r.childEndpoint(modelName, key, selection) }
+	}
+	ctx = extensions.WithHostContext(ctx, host)
 	result, err := lifecycle.Run(withBashSession(ctx, journal, modelName, selection.Model.ID, thinking), runner, request, promptText)
 	if err != nil {
 		if r.view != nil {
