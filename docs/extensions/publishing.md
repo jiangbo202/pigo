@@ -20,17 +20,22 @@ shasum -a 256 "$asset" > SHA256SUMS
 
 ## 发布和安装
 
-在 `pigo-extensions` 仓库提交发布改动前，可先执行版本和校验值检查。发布工作流在构建产物前也会执行这项检查。
+### 发布 pigo-extensions 中的包
+
+在 [pigo-extensions](https://github.com/jiangbo202/pigo-extensions) 仓库根目录运行检查。以已发布的 Web Access 和 Project Checks 为例，以下命令只检查标签、版本和随包文件校验值，不会创建标签或发布版本。
 
 ```sh
-python3 scripts/build_release.py pigo-memory-v1.0.0 --check
+python3 scripts/build_release.py web-access-v1.0.1 --check
+python3 scripts/build_release.py project-checks-v1.0.1 --check
 ```
 
-标签必须符合 `PACKAGE-vVERSION`，并指向包含对应 `package.json` 版本的提交。Go 扩展的 `extension.json` 也要使用相同版本。若旧发布任务因版本不一致失败，修正版本与标签指向后，推送对应标签触发新的任务。GitHub Actions 重跑会沿用原任务的提交。 [GitHub Actions 重跑说明](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs)
+发布新版本时，更新包的 README、CHANGELOG、`package.json` 版本和文件摘要。可执行扩展还需同步 `extension.json` 的版本。用新版本运行上述检查，提交并通过 CI 后，在该提交上推送 `PACKAGE-vVERSION` 标签。已发布的版本需要修正时，请使用新版本号。
 
-在扩展仓库创建公开 Release `text-utils-v1.0.0`，附上 `text-utils_1.0.0.tar.gz` 和 `SHA256SUMS`。
+[发布工作流](https://github.com/jiangbo202/pigo-extensions/blob/main/.github/workflows/release.yml) 会构建归档并校验包内文件。Linux 安装验证通过后，工作流创建 GitHub Release、上传归档和 `SHA256SUMS`，再重新下载比对。macOS 安装验证独立运行，排队或失败不阻塞发布。
 
-用户可以用固定版本直接安装。将 `OWNER` 和 `REPO` 换成扩展仓库的账号和仓库名。
+### 从自己的仓库发布示例包
+
+在自己的公开仓库中为[最小示例](quickstart.md)创建 `text-utils-v1.0.0` Release，附上前面生成的 `text-utils_1.0.0.tar.gz` 和 `SHA256SUMS`。发布后，将下方的 `OWNER` 和 `REPO` 换成该仓库的账号和名称。
 
 ```sh
 pigo package install github:OWNER/REPO/text-utils@1.0.0

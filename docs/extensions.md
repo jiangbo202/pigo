@@ -4,20 +4,35 @@
 
 ## 安装扩展
 
+从下表选择需要的包，复制对应命令即可安装或升级。版本号对应 [pigo-extensions 的公开 Release](https://github.com/jiangbo202/pigo-extensions/releases)。默认安装到用户目录，启用该版本并授权包内的可执行工具。只想先安装时，在命令末尾加 `--enable=false`。
+
+| 扩展包 | 用途 | 安装命令 |
+| --- | --- | --- |
+| [Web Access](https://github.com/jiangbo202/pigo-extensions/tree/main/web-access) | 搜索公开网页 | `pigo package install github:jiangbo202/pigo-extensions/web-access@1.0.1` |
+| [Project Checks](https://github.com/jiangbo202/pigo-extensions/tree/main/project-checks) | 查找项目检查命令、复现失败并整理报告 | `pigo package install github:jiangbo202/pigo-extensions/project-checks@1.0.1` |
+| [MCP Adapter](https://github.com/jiangbo202/pigo-extensions/tree/main/mcp-adapter) | 连接已授权的 MCP 工具 | `pigo package install github:jiangbo202/pigo-extensions/mcp-adapter@1.0.0` |
+| [Subagents](https://github.com/jiangbo202/pigo-extensions/tree/main/subagents) | 委派只读任务和后台工作流 | `pigo package install github:jiangbo202/pigo-extensions/subagents@1.0.0` |
+| [Pigo Memory](https://github.com/jiangbo202/pigo-extensions/tree/main/pigo-memory) | 管理项目笔记和会话复盘 | `pigo package install github:jiangbo202/pigo-extensions/pigo-memory@1.0.0` |
+| [Pigo Compose](https://github.com/jiangbo202/pigo-extensions/tree/main/pigo-compose) | 检查 Compose 服务、日志和联通性 | `pigo package install github:jiangbo202/pigo-extensions/pigo-compose@0.2.0` |
+| [Pigo Kube](https://github.com/jiangbo202/pigo-extensions/tree/main/pigo-kube) | 排查 Kubernetes 发版和 Flux 同步 | `pigo package install github:jiangbo202/pigo-extensions/pigo-kube@1.1.0` |
+
+用 `pigo package list` 确认所选版本显示为 `active`，用 `pigo --resources` 检查实际加载的资源。例如，Project Checks 提供 `project-checks` Skill 和 `project-check-report` 模板。要手动启用或停用，分别运行 `pigo package enable ID@VERSION` 和 `pigo package disable ID`，将占位符替换为上表中的包 ID 和版本号。
+
+GitHub 安装无需 Git 或 Go。Pigo 优先下载与自身操作系统和架构匹配的归档，没有匹配项时尝试通用归档。Project Checks 使用通用归档。其他包的运行依赖和配置见表中各包的说明。
+
+### 本地安装
+
+本地安装需要包含 `package.json` 的包目录。例如，在 **Pigo 源码根目录**运行以下命令安装随附示例。示例工具使用 Python 3。
+
 ```sh
 pigo package install ./examples/essentials
-pigo package install github:jiangbo202/pigo-extensions/web-access@1.1.0
 ```
-
-本地安装从包目录读取清单。GitHub 安装要求对应版本已发布为公开 Release，无需安装 Git 或 Go。Pigo 优先下载与自身操作系统和架构匹配的归档，没有匹配项时使用通用归档。安装后默认启用该版本，并授权其可执行工具。
-
-用 `pigo package list` 查看状态。加 `--enable=false` 可先安装、稍后通过 `pigo package enable ID@VERSION` 启用。要停用扩展包，运行 `pigo package disable ID`。
 
 ### Web Access 的运行环境
 
-**`web-access@1.1.0` 自带预编译的 Go 程序，无需安装 Python 或 Go。** 搜索需要能访问 Exa 托管的 MCP 服务，无需 Exa API Key。旧版 `web-access@1.0.0` 使用系统的 `/usr/bin/python3`。
+Web Access 的发行包自带预编译的 Go 搜索程序，无需安装 Python 或 Go。搜索词和查询目标会发送给 Exa 托管的 MCP 服务，无需 Exa API Key。只提交可公开的信息。
 
-新版扩展提供 macOS 和 Linux 的 x86-64、ARM64 归档。通过 GitHub 安装时，请使用支持按平台选择扩展包的 Pigo。安装器按 Pigo 可执行文件的架构选择归档。如果报 `no package for`，请检查 Release 中是否有报错所列平台的归档。
+支持 macOS 和 Linux 的 x86-64、ARM64。若提示 `no package for`，请核对对应版本的 `SHA256SUMS` 和平台归档。例如，在 Apple Silicon 上运行 x86-64 版 Pigo 时，安装器会选择 `darwin_amd64`。
 
 ### Subagents 可选扩展
 
@@ -29,7 +44,7 @@ Pigo 的对话、内置工具、会话恢复和其他扩展可以独立使用。
 
 ### Pigo Memory 可选扩展
 
-在 `pigo-extensions` 仓库的 `pigo-memory/README.md` 查看从源码构建和独立安装的命令。用支持会话复盘的 Pigo 安装并启用 `pigo-memory@1.0.0`，然后照常启动终端或 RPC 会话。持久会话累计三个成功请求后可以自动触发一次复盘。可用 `--enable=false` 先安装，等准备好再启用。
+按[安装扩展](#安装扩展)中的命令安装并启用 Pigo Memory，然后照常启动终端或 RPC 会话。持久会话累计三个成功请求后可以自动触发一次复盘。
 
 复盘用当前配置的模型查看有限的历史片段和已有笔记，建议保存在用户配置目录内。用 `pigo-memory__reviews` 查询建议和出处。自动复盘随包启用，启动时自动注入笔记则需要先信任项目，再明确选定笔记。用 `pigo package disable pigo-memory` 停止后续复盘。 [日常用法](usage.md#可选的项目记忆) · [后台复盘协议](extensions/protocol-v1.md#会话后台复盘)
 

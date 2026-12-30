@@ -64,7 +64,7 @@
 - **Package** 是安装和发布的单位，由 `package.json` 声明。一个包可以包含扩展、Skill、提示模板或主题。用 `pigo package install` 从本地目录或 GitHub Release 安装，安装后默认启用。
 - **Extension** 是 Pigo 加载的运行时组件，由 `extension.json` 声明。Pi 在进程内加载 TypeScript／JavaScript 扩展，支持生命周期钩子、自定义命令和界面。Pigo 的可执行工具扩展通过 **stdio JSONL v1** 与子进程通信，可用 Go、Python 等语言编写。
 
-**Web Access** 是一个包，内含一个扩展，向模型提供 `web-access__search` 工具。**Project Checks** 也是一个包，其功能由项目检查 Skill 和报告模板提供。两个包都在独立仓库发布。 [pigo-extensions 扩展仓库](https://github.com/jiangbo202/pigo-extensions) · [安装与开发扩展](docs/extensions.md)
+**Web Access** 是一个包，内含一个扩展，向模型提供 `web-access__search` 工具。**Project Checks** 也是一个包，其功能由项目检查 Skill 和报告模板提供。两个包都在独立仓库发布。 [pigo-extensions 扩展仓库](https://github.com/jiangbo202/pigo-extensions) · [各包安装命令](docs/extensions.md#安装扩展) · [扩展开发指南](docs/extensions.md#开发和分发)
 
 **Subagents** 是独立安装的可选扩展，提供只读子代理和后台工作流。Pigo 的对话、内置工具、会话和其他扩展可以独立使用。 [Subagents 用法](docs/extensions.md#subagents-可选扩展)
 
