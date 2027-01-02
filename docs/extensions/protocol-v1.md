@@ -83,6 +83,8 @@ Pigo 的 `/extension-tasks` 面板展示当前会话的任务并更新状态。�
 
 Pigo 使用扩展 ID、任务 ID 和状态生成消息，并在原会话中持久化去重。扩展可提供最多 512 字节的 `completion` 文本，附在该消息中。运行中的投递产生 `extension_received` 事件，可通过 `extension_message_id` 关联任务。取消运行后到下次主动发送提示前，完成消息只追加。单次输出和非交互 RPC 会话继续使用调用方主动查询。
 
+宿主仅向已启用且通过激活校验、同时声明 `taskMessages` 与 `taskInspector` 的用户级安装包提供 `background_worker` 能力。扩展可在提交后台任务时启动独立进程，自行管理队列、单实例锁和空闲退出。后台进程不能依赖工具调用的临时目录或标准输入输出。
+
 `host.capabilities` 中的 `child_session_rpc` 表示可以通过 Pigo 的 `--mode rpc` 运行独立子会话。扩展可以复用宿主的初始化、提示与运行事件，也可以用会话目录与会话 ID 恢复已有的子会话。`--read-only` 在工具注册与分派时限制模型工具权限，RPC 客户端无法通过确认流程授予额外权限。
 
 用户范围安装、已授权且通过完整性校验的扩展可在清单声明 `hostContext: true` 和 `childModels: true`。支持该能力的 CLI 会附加 `child_model_profile`、`host.pigo`、`host.thinking` 和 `host.fast`（默认值可能省略）。子进程通过 `--model-profile` 指向用户包所属的主配置目录，另设 `--agent-dir`，仅限 `--read-only` 的 print 或 RPC 模式。共享范围包括模型目录、能力覆盖与登录。ChatGPT 刷新在原凭据文件锁内完成。

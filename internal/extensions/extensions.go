@@ -252,8 +252,13 @@ type process struct {
 	stopped chan struct{}
 }
 
+// Only approved user packages with task reporting may outlive a tool call.
+func (e Extension) backgroundWorker() bool {
+	return e.Item.AutoStart && strings.HasPrefix(e.Item.Origin, "package ") && e.TaskMessages && e.TaskInspector
+}
+
 func (e Extension) start(ctx context.Context) (*process, error) {
-	if e.Item.AutoStart && (e.ProjectContext || e.SessionReview || e.ChildModels) {
+	if e.Item.AutoStart && (e.ProjectContext || e.SessionReview || e.ChildModels || e.backgroundWorker()) {
 		if err := e.Item.VerifyActivation(); err != nil {
 			return nil, err
 		}
@@ -449,6 +454,9 @@ func (e Extension) call(ctx context.Context, name string, args json.RawMessage) 
 				host.TaskPath = TaskPath(host.AgentDir, e.ID, host.SessionID)
 				if e.SessionReview {
 					host.ReviewPath = reviewPath(host.AgentDir, e.ID, host.Workspace)
+				}
+				if e.backgroundWorker() {
+					host.Capabilities = append(host.Capabilities, "background_worker")
 				}
 				if e.TaskMessages {
 					host.Capabilities = append(host.Capabilities, "task_messages", "task_steering")

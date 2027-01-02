@@ -228,3 +228,27 @@ esac`
 		t.Fatalf("inspection = %q, %v", detail, err)
 	}
 }
+
+func TestBackgroundWorkerRequiresApprovedUserPackage(t *testing.T) {
+	e, err := Load(extensionFixture(t, 1, handshake, "exit 1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.TaskInspector, e.TaskMessages = true, true
+	e.Item.Origin = "package demo@1.0.0"
+	if e.backgroundWorker() {
+		t.Fatal("inactive package")
+	}
+	e.Item.AutoStart = true
+	e.Item.Origin = "project package demo@1.0.0"
+	if e.backgroundWorker() {
+		t.Fatal("project package")
+	}
+	e.Item.Origin = "package demo@1.0.0"
+	if !e.backgroundWorker() {
+		t.Fatal("user package missing capability")
+	}
+	if _, err := e.start(t.Context()); err != resources.ErrPackageInactive {
+		t.Fatalf("missing activation accepted: %v", err)
+	}
+}

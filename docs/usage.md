@@ -104,7 +104,7 @@ pigo session undo SESSION_ID CHANGE_ID --apply
 
 `/extension-tasks` 显示已启用扩展为当前会话提供的任务。用方向键浏览，按 Enter 查看所选任务的详情，按 Esc 关闭。未安装任务扩展时，面板没有任务，日常交互照常使用。
 
-安装并启动 Subagents 的后台 worker 后，可要求 Pigo 在后台委派只读任务。默认情况下，任务完成时，主会话会在当前工具批次结束后收到通知，也可以在空闲时自动跟进。通知写入原会话，恢复会话时会去重。 [Subagents 配置](extensions.md#subagents-可选扩展)
+可以直接要求 Pigo 在后台委派只读任务。Subagents 1.2.0 搭配支持自动启动的宿主时无需手动运行 worker。默认情况下，任务完成时，主会话会在当前工具批次结束后收到通知，也可以在空闲时自动跟进。通知写入原会话，恢复会话时会去重。 [Subagents 配置](extensions.md#subagents-可选扩展)
 
 ## 从脚本和程序调用
 
